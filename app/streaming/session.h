@@ -168,6 +168,8 @@ private:
 
     int getAudioRendererCapabilities(int audioConfiguration);
 
+    int getTargetDisplayIndex();
+
     void getWindowDimensions(int desiredWidth, int desiredHeight, bool onlyPixelPerfect,
                              int& x, int& y,
                              int& width, int& height);
