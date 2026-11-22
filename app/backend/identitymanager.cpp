@@ -9,10 +9,18 @@
 #include <openssl/rsa.h>
 #include <openssl/x509.h>
 #include <openssl/rand.h>
+#include <openssl/err.h>
 
 #define SER_UNIQUEID "uniqueid"
 #define SER_CERT "certificate"
 #define SER_KEY "key"
+
+static int
+refusePassphrase(char*, int, int, void*)
+{
+    // Fail on encrypted keys instead of letting OpenSSL prompt on the terminal
+    return 0;
+}
 
 IdentityManager* IdentityManager::s_Im = nullptr;
 
@@ -198,6 +206,89 @@ IdentityManager::getSslCertificate()
     return m_CachedSslCert;
 }
 
+bool
+IdentityManager::validateIdentity(const QByteArray& pemCert, const QByteArray& pemKey, QString* error)
+{
+    QString problem;
+
+#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
+    BIO* bio = BIO_new_mem_buf(const_cast<char*>(pemCert.constData()), pemCert.size());
+#else
+    BIO* bio = BIO_new_mem_buf(pemCert.constData(), pemCert.size());
+#endif
+    THROW_BAD_ALLOC_IF_NULL(bio);
+    X509* leaf = PEM_read_bio_X509(bio, nullptr, refusePassphrase, nullptr);
+    BIO_free(bio);
+
+#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
+    bio = BIO_new_mem_buf(const_cast<char*>(pemKey.constData()), pemKey.size());
+#else
+    bio = BIO_new_mem_buf(pemKey.constData(), pemKey.size());
+#endif
+    THROW_BAD_ALLOC_IF_NULL(bio);
+    EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, refusePassphrase, nullptr);
+    BIO_free(bio);
+
+    QSslCertificate sslCert(pemCert, QSsl::Pem);
+    if (leaf == nullptr || sslCert.isNull()) {
+        problem = QObject::tr("The certificate is not a valid PEM certificate.");
+    }
+    else if (pk == nullptr) {
+        problem = QObject::tr("The private key could not be parsed. "
+                              "It may be encrypted or in an unsupported format.");
+    }
+    else if (X509_check_private_key(leaf, pk) != 1) {
+        problem = QObject::tr("The private key does not match the certificate.");
+    }
+    else if (pemToSslKey(pemKey, sslCert.publicKey().algorithm()).isNull()) {
+        problem = QObject::tr("The private key could not be loaded for use with TLS.");
+    }
+
+    X509_free(leaf);
+    EVP_PKEY_free(pk);
+    ERR_clear_error();
+
+    if (!problem.isEmpty()) {
+        if (error != nullptr) {
+            *error = problem;
+        }
+        return false;
+    }
+    return true;
+}
+
+QSslKey
+IdentityManager::pemToSslKey(const QByteArray& pemKey, QSsl::KeyAlgorithm algorithm)
+{
+    if (pemKey.isEmpty()) {
+        return QSslKey();
+    }
+
+    // We can pass the private key directly to QSslKey if it's not opaque.
+    //
+    // If it's opaque (an algorithm unknown to Qt), we read it using OpenSSL
+    // and pass the resulting EVP_PKEY directly to the QSslKey constructor,
+    // which also takes ownership of it.
+    if (algorithm != QSsl::Opaque) {
+        return QSslKey(pemKey, algorithm);
+    }
+
+    if (static_cast<unsigned long>(QSslSocket::sslLibraryVersionNumber()) != OpenSSL_version_num()) {
+        qWarning() << "Key cannot be imported due to mismatch with Qt OpenSSL version!";
+        return QSslKey();
+    }
+
+    BIO* bio = OpenSSLUtils::createBioFromByteArray(pemKey);
+    THROW_BAD_ALLOC_IF_NULL(bio);
+
+    EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, refusePassphrase, nullptr);
+    BIO_free(bio);
+    if (pk == nullptr) {
+        return QSslKey();
+    }
+    return QSslKey(reinterpret_cast<Qt::HANDLE>(pk), QSsl::PrivateKey);
+}
+
 QSslKey
 IdentityManager::getSslKey()
 {
@@ -206,29 +297,7 @@ IdentityManager::getSslKey()
         if (cert.isNull() || m_CachedPrivateKey.isEmpty()) {
             return m_CachedSslKey;
         }
-
-        // We can pass the private key directly to QSslKey if it's not opaque.
-        //
-        // If it's opaque (an algorithm unknown to Qt), we read it using OpenSSL
-        // and pass the resulting EVP_PKEY directly to the QSslKey constructor,
-        // which also takes ownership of it.
-        QSsl::KeyAlgorithm keyAlg = cert.publicKey().algorithm();
-        if (keyAlg != QSsl::Opaque) {
-            m_CachedSslKey = QSslKey(m_CachedPrivateKey, keyAlg);
-        }
-        else if (static_cast<unsigned long>(QSslSocket::sslLibraryVersionNumber()) == OpenSSL_version_num()) {
-            BIO* bio = OpenSSLUtils::createBioFromByteArray(m_CachedPrivateKey);
-            THROW_BAD_ALLOC_IF_NULL(bio);
-
-            EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
-            BIO_free(bio);
-            if (pk != nullptr) {
-                m_CachedSslKey = QSslKey(reinterpret_cast<Qt::HANDLE>(pk), QSsl::PrivateKey);
-            }
-        }
-        else {
-            qWarning() << "Key cannot be imported due to mismatch with Qt OpenSSL version!";
-        }
+        m_CachedSslKey = pemToSslKey(m_CachedPrivateKey, cert.publicKey().algorithm());
     }
     return m_CachedSslKey;
 }
