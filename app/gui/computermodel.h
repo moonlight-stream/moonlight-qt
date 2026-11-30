@@ -1,3 +1,5 @@
+#pragma once
+
 #include "backend/computermanager.h"
 #include "streaming/session.h"
 
