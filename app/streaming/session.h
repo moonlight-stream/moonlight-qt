@@ -163,7 +163,8 @@ private:
 
     int getAudioRendererCapabilities(int audioConfiguration);
 
-    void getWindowDimensions(int& x, int& y,
+    void getWindowDimensions(int desiredWidth, int desiredHeight, bool onlyPixelPerfect,
+                             int& x, int& y,
                              int& width, int& height);
 
     void toggleFullscreen();
