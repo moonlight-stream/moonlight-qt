@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QByteArray>
 #include <QReadWriteLock>
 
 #include "SDL_compat.h"
