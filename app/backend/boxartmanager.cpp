@@ -1,6 +1,7 @@
 #include "boxartmanager.h"
 #include "../path.h"
 
+#include <QFile>
 #include <QImageReader>
 #include <QImageWriter>
 

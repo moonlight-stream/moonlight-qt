@@ -5,6 +5,7 @@
 #include <QImage>
 #include <QThreadPool>
 #include <QRunnable>
+#include <QUrl>
 
 class BoxArtManager : public QObject
 {

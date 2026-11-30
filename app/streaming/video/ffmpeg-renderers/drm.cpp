@@ -73,6 +73,9 @@ extern "C" {
 
 #include <Limelight.h>
 
+#include <QString>
+
+#include <inttypes.h>
 #include <map>
 #include <unordered_set>
 

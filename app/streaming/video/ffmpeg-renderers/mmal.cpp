@@ -13,7 +13,10 @@
 #include <SDL_syswm.h>
 
 #include <QDir>
+#include <QFile>
 #include <QTextStream>
+
+#include <string.h>
 
 MmalRenderer::MmalRenderer()
     : IFFmpegRenderer(RendererType::MMAL),

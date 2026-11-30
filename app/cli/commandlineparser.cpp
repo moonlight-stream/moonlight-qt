@@ -1,7 +1,11 @@
 #include "commandlineparser.h"
 
 #include <QCommandLineParser>
+#include <QPair>
 #include <QRegularExpression>
+
+#include <stdio.h>
+#include <stdlib.h>
 
 #if defined(Q_OS_WIN)
 #include <qt_windows.h>

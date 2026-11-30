@@ -2,6 +2,7 @@
 
 #include <QtDebug>
 #include <QDir>
+#include <QFile>
 #include <QStandardPaths>
 #include <QSettings>
 #include <QCoreApplication>

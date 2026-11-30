@@ -10,9 +10,16 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
-#include <set>
-#include <unordered_map>
+#include <algorithm>
+#include <atomic>
+#include <inttypes.h>
 #include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 // This is only defined in Linux 6.8+ headers
 #ifndef DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP

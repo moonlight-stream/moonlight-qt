@@ -11,6 +11,8 @@
 #include <unistd.h>
 #include <errno.h>
 #include <stdbool.h>
+#include <stdarg.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <pthread.h>
 

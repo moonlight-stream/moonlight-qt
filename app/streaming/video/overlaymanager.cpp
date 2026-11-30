@@ -1,6 +1,8 @@
 #include "overlaymanager.h"
 #include "path.h"
 
+#include <string.h>
+
 using namespace Overlay;
 
 OverlayManager::OverlayManager() :

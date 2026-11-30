@@ -3,6 +3,8 @@
 
 #include <QDir>
 
+#include <utility>
+
 #include "SDL_compat.h"
 
 #define SER_GAMEPADMAPPING "gcmapping"

@@ -2,6 +2,8 @@
 
 #include <QDebug>
 
+#include <time.h>
+
 RichPresenceManager::RichPresenceManager(StreamingPreferences& prefs, QString gameName)
     : m_DiscordActive(false)
 {

@@ -1,5 +1,6 @@
 #pragma once
 
+#include <QMap>
 #include <QSemaphore>
 #include <QQuickWindow>
 

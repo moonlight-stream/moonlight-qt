@@ -12,6 +12,8 @@ extern "C" {
 #include <wrl/client.h>
 #include <wrl/wrappers/corewrappers.h>
 
+#include <vector>
+
 class D3D11VARenderer : public IFFmpegRenderer
 {
 public:

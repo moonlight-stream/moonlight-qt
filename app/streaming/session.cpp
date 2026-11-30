@@ -33,6 +33,7 @@
 
 #include <QtEndian>
 #include <QCoreApplication>
+#include <QThread>
 #include <QThreadPool>
 #include <QSvgRenderer>
 #include <QPainter>
@@ -40,6 +41,11 @@
 #include <QGuiApplication>
 #include <QCursor>
 #include <QScreen>
+
+#include <math.h>
+#include <stdarg.h>
+#include <string.h>
+#include <utility>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QQuickOpenGLUtils>

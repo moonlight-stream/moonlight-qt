@@ -1,5 +1,6 @@
 #include <QString>
 
+#include <algorithm>
 #include <vector>
 
 // HACK: Include before vaapi.h to prevent conflicts with Xlib.h
@@ -15,8 +16,11 @@
 
 #include <SDL_syswm.h>
 
-#include <unistd.h>
+#include <errno.h>
 #include <fcntl.h>
+#include <inttypes.h>
+#include <stdlib.h>
+#include <unistd.h>
 
 VAAPIRenderer::VAAPIRenderer(int decoderSelectionPass)
     : IFFmpegRenderer(RendererType::VAAPI),

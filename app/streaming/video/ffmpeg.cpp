@@ -3,6 +3,11 @@
 #include "utils.h"
 #include "streaming/session.h"
 
+#include <QMap>
+
+#include <stdio.h>
+#include <string.h>
+
 #include <h264_stream.h>
 
 extern "C" {

@@ -1,5 +1,7 @@
 #include "appmodel.h"
 
+#include <utility>
+
 AppModel::AppModel(QObject *parent)
     : QAbstractListModel(parent)
 {

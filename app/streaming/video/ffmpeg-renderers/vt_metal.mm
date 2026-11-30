@@ -22,6 +22,10 @@ extern "C" {
     #include <libavutil/pixdesc.h>
 }
 
+#include <QtGlobal>
+
+#include <math.h>
+
 struct CscParams
 {
     simd_half3x3 matrix;

@@ -1,5 +1,8 @@
 #include <QtGlobal>
 #include <QDir>
+#include <QFile>
+
+#include <string.h>
 
 #include "utils.h"
 

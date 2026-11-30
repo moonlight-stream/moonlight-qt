@@ -2,6 +2,8 @@
 #include "streaming/streamutils.h"
 #include "streaming/session.h"
 
+#include <utility>
+
 #ifdef Q_OS_WIN32
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>

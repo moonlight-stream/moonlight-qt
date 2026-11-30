@@ -17,6 +17,11 @@
 #include <QTimer>
 #include <QMutex>
 #include <QWaitCondition>
+#include <QMap>
+#include <QHash>
+#include <QSharedPointer>
+#include <QWeakPointer>
+#include <QVector>
 
 class ComputerManager;
 

@@ -7,6 +7,7 @@
 #include <QReadWriteLock>
 #include <QSettings>
 #include <QRunnable>
+#include <QVector>
 
 class CopySafeReadWriteLock : public QReadWriteLock
 {

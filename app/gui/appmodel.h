@@ -5,6 +5,7 @@
 #include "streaming/session.h"
 
 #include <QAbstractListModel>
+#include <QVector>
 
 class AppModel : public QAbstractListModel
 {

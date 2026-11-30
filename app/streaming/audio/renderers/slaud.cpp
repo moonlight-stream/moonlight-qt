@@ -2,6 +2,8 @@
 
 #include "SDL_compat.h"
 
+#include <string.h>
+
 SLAudioRenderer::SLAudioRenderer()
     : m_AudioContext(nullptr),
       m_AudioStream(nullptr),

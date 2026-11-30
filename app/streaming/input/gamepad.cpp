@@ -7,6 +7,10 @@
 
 #include <QtMath>
 
+#include <algorithm>
+#include <stdlib.h>
+#include <string.h>
+
 // How long the Start button must be pressed to toggle mouse emulation
 #define MOUSE_EMULATION_LONG_PRESS_TIME 750
 

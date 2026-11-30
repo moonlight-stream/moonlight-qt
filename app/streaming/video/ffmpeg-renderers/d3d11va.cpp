@@ -13,6 +13,10 @@
 
 #include <dwmapi.h>
 
+#include <QByteArray>
+
+#include <algorithm>
+
 using Microsoft::WRL::ComPtr;
 
 // Standard DXVA GUIDs for HEVC RExt profiles (redefined for compatibility with pre-24H2 SDKs)

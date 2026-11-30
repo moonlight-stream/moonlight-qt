@@ -1,6 +1,7 @@
 #include "compatfetcher.h"
 #include "path.h"
 
+#include <QDebug>
 #include <QNetworkReply>
 #include <QSettings>
 
