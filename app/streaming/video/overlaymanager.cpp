@@ -1,6 +1,8 @@
 #include "overlaymanager.h"
 #include "path.h"
 
+#include <QString>
+
 #include <string.h>
 
 using namespace Overlay;

@@ -3,10 +3,8 @@
 #include "nvhttp.h"
 #include "nvaddress.h"
 
-#include <QThread>
 #include <QReadWriteLock>
 #include <QSettings>
-#include <QRunnable>
 #include <QVector>
 
 class CopySafeReadWriteLock : public QReadWriteLock

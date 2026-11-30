@@ -6,8 +6,6 @@
 #include "streaming/session.h"
 #include "streaming/streamutils.h"
 
-#include <QDir>
-
 #include <Limelight.h>
 #include <stddef.h>
 #include <stdlib.h>

@@ -8,7 +8,6 @@
 #include <QtDebug>
 #include <QNetworkProxy>
 #include <QNetworkProxyFactory>
-#include <QPalette>
 #include <QFont>
 #include <QCursor>
 #include <QElapsedTimer>

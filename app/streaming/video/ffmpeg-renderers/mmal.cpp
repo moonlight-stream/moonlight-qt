@@ -14,7 +14,6 @@
 
 #include <QDir>
 #include <QFile>
-#include <QTextStream>
 
 #include <string.h>
 

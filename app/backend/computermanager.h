@@ -12,8 +12,6 @@
 
 #include <QThread>
 #include <QReadWriteLock>
-#include <QSettings>
-#include <QRunnable>
 #include <QTimer>
 #include <QMutex>
 #include <QWaitCondition>

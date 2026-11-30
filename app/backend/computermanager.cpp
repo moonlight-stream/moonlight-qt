@@ -8,6 +8,8 @@
 
 #include <QThread>
 #include <QThreadPool>
+#include <QRunnable>
+#include <QSettings>
 #include <QCoreApplication>
 #include <QRandomGenerator>
 #include <QUrl>

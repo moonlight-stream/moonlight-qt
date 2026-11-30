@@ -1,7 +1,7 @@
 #include "mappingmanager.h"
 #include "path.h"
 
-#include <QDir>
+#include <QSettings>
 
 #include <utility>
 

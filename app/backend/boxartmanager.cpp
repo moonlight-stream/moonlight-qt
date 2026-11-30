@@ -2,8 +2,8 @@
 #include "../path.h"
 
 #include <QFile>
-#include <QImageReader>
-#include <QImageWriter>
+#include <QImage>
+#include <QRunnable>
 
 BoxArtManager::BoxArtManager(QObject *parent) :
     QObject(parent),

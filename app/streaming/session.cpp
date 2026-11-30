@@ -31,8 +31,8 @@
 
 #include <openssl/rand.h>
 
-#include <QtEndian>
 #include <QCoreApplication>
+#include <QRunnable>
 #include <QThread>
 #include <QThreadPool>
 #include <QSvgRenderer>

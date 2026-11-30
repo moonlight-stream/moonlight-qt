@@ -1,3 +1,4 @@
+#include "nvhttp.h"
 #include "nvcomputer.h"
 #include <Limelight.h>
 
@@ -8,7 +9,6 @@
 #include <QEventLoop>
 #include <QTimer>
 #include <QXmlStreamReader>
-#include <QSslKey>
 #include <QImageReader>
 #include <QtEndian>
 #include <QNetworkProxy>
