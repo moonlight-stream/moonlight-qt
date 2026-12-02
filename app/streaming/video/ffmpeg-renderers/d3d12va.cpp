@@ -385,6 +385,30 @@ void D3D12VARenderer::updateDisplayHDRStatusAsync(bool isFrameHDR)
 }
 
 /**
+ * \brief MWSR mode for this GPU
+ *
+ * MWSR runs in its Quality mode (the upscale, then a light sharpening pass) on a dedicated GPU,
+ * and in its Performance mode (the upscale alone) on an integrated one.
+ *
+ * \return D3D12VideoShaders::Enhancer MWSR_QUALITY on a dGPU, MWSR otherwise
+ */
+D3D12VideoShaders::Enhancer D3D12VARenderer::mwsrEnhancer() const
+{
+    return m_IsIntegratedGPU ? D3D12VideoShaders::Enhancer::MWSR : D3D12VideoShaders::Enhancer::MWSR_QUALITY;
+}
+
+/**
+ * \brief Name of the MWSR mode for the overlay
+ *
+ * \param D3D12VideoShaders::Enhancer enhancer MWSR or MWSR_QUALITY
+ * \return std::string The algorithm's name with its mode
+ */
+std::string D3D12VARenderer::mwsrInfoAlgo(D3D12VideoShaders::Enhancer enhancer)
+{
+    return enhancer == D3D12VideoShaders::Enhancer::MWSR_QUALITY ? "Shader MWSR Quality" : "Shader MWSR Performance";
+}
+
+/**
  * \brief Set the most appropriate Enhancement method according to the GPU
  *
  * Based on multiple performance (latency) and picture quality tests on divers GPU/iGPU,
@@ -447,12 +471,12 @@ void D3D12VARenderer::enhanceAutoSelection()
         } else if(m_IsTexture10bits){
             m_VendorVSRenabled = false;
             m_VendorHDRenabled = false;
-            m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR;
+            m_EnhancerType = mwsrEnhancer();
             m_RenderStep1 = RenderStep::CONVERT_SHADER;
             m_RenderStep2 = RenderStep::UPSCALE_SHADER;
             m_InfoUpscaler = "MWSR Upscaler";
             m_InfoSharpener = "MWSR Sharpener";
-            m_InfoAlgo = "Shader MWSR";
+            m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
         } else {
 
             // IntelVPL is only available for the architecture x64, we fallback to MWSR only for ARM.
@@ -469,21 +493,21 @@ void D3D12VARenderer::enhanceAutoSelection()
             
             m_VendorVSRenabled = false;
             m_VendorHDRenabled = false;
-            m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR;
+            m_EnhancerType = mwsrEnhancer();
             m_RenderStep1 = RenderStep::CONVERT_SHADER;
             m_RenderStep2 = RenderStep::UPSCALE_SHADER;
             m_InfoUpscaler = "MWSR Upscaler";
             m_InfoSharpener = "MWSR Sharpener";
-            m_InfoAlgo = "Shader MWSR";
+            m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
 #else
             m_VendorVSRenabled = false;
             m_VendorHDRenabled = false;
-            m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR;
+            m_EnhancerType = mwsrEnhancer();
             m_RenderStep1 = RenderStep::CONVERT_SHADER;
             m_RenderStep2 = RenderStep::UPSCALE_SHADER;
             m_InfoUpscaler = "MWSR Upscaler";
             m_InfoSharpener = "MWSR Sharpener";
-            m_InfoAlgo = "Shader MWSR";
+            m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
 #endif
         }
     }
@@ -505,12 +529,12 @@ void D3D12VARenderer::enhanceAutoSelection()
             // we switch to MWSR.
             m_VendorVSRenabled = false;
             m_VendorHDRenabled = false;
-            m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR;
+            m_EnhancerType = mwsrEnhancer();
             m_RenderStep1 = RenderStep::CONVERT_SHADER;
             m_RenderStep2 = RenderStep::UPSCALE_SHADER;
             m_InfoUpscaler = "MWSR Upscaler";
             m_InfoSharpener = "MWSR Sharpener";
-            m_InfoAlgo = "Shader MWSR";
+            m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
         }
     }
     
@@ -518,12 +542,12 @@ void D3D12VARenderer::enhanceAutoSelection()
     else if(m_VideoEnhancement->isVendorQualcomm()){
         m_VendorVSRenabled = true;
         m_VendorHDRenabled = false;
-        m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR;
+        m_EnhancerType = mwsrEnhancer();
         m_RenderStep1 = RenderStep::CONVERT_SHADER;
         m_RenderStep2 = RenderStep::UPSCALE_SHADER;
         m_InfoUpscaler = "MWSR Upscaler";
         m_InfoSharpener = "MWSR Sharpener";
-        m_InfoAlgo = "Shader MWSR";
+        m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
     }
 
     // The user can force the algorithm used for Test/Debug purpose only, the production must be set to "auto"
@@ -579,7 +603,7 @@ void D3D12VARenderer::enhanceAutoSelection()
         break;
 
     case StreamingPreferences::SRM_03:
-        // MWSR
+        // MWSR Performance
         m_VendorVSRenabled = false;
         // m_VendorHDRenabled: Keep default setting
         m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR;
@@ -587,10 +611,22 @@ void D3D12VARenderer::enhanceAutoSelection()
         m_RenderStep2 = RenderStep::UPSCALE_SHADER;
         m_InfoUpscaler = "MWSR Upscaler";
         m_InfoSharpener = "MWSR Sharpener";
-        m_InfoAlgo = "Shader MWSR";
+        m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
         break;
 
     case StreamingPreferences::SRM_04:
+        // MWSR Quality
+        m_VendorVSRenabled = false;
+        // m_VendorHDRenabled: Keep default setting
+        m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR_QUALITY;
+        m_RenderStep1 = RenderStep::CONVERT_SHADER;
+        m_RenderStep2 = RenderStep::UPSCALE_SHADER;
+        m_InfoUpscaler = "MWSR Upscaler";
+        m_InfoSharpener = "MWSR Sharpener";
+        m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
+        break;
+
+    case StreamingPreferences::SRM_05:
         // FSR1 (Shader version)
         m_VendorVSRenabled = false;
         // m_VendorHDRenabled: Keep default setting
@@ -602,7 +638,7 @@ void D3D12VARenderer::enhanceAutoSelection()
         m_InfoAlgo = "Shader FSR1";
         break;
 
-    case StreamingPreferences::SRM_05:
+    case StreamingPreferences::SRM_06:
         // NIS
         m_VendorVSRenabled = false;
         // m_VendorHDRenabled: Keep default setting
@@ -614,7 +650,7 @@ void D3D12VARenderer::enhanceAutoSelection()
         m_InfoAlgo = "Shader NIS";
         break;
         
-    case StreamingPreferences::SRM_06:
+    case StreamingPreferences::SRM_07:
         // SGSR1
         m_VendorVSRenabled = false;
         // m_VendorHDRenabled: Keep default setting
@@ -627,7 +663,7 @@ void D3D12VARenderer::enhanceAutoSelection()
         break;
 
 
-    case StreamingPreferences::SRM_07:
+    case StreamingPreferences::SRM_08:
         // RCAS (Only Sharpener)
         m_VendorVSRenabled = false;
         // m_VendorHDRenabled: Keep default setting
@@ -639,7 +675,7 @@ void D3D12VARenderer::enhanceAutoSelection()
         m_InfoAlgo = "Video Processor RCAS";
         break;
 
-    case StreamingPreferences::SRM_08:
+    case StreamingPreferences::SRM_09:
         // NIS Sharpener
         m_VendorVSRenabled = false;
         // m_VendorHDRenabled: Keep default setting
@@ -3675,12 +3711,12 @@ bool D3D12VARenderer::initialize(PDECODER_PARAMETERS params)
                 m_RenderStep1 = RenderStep::CONVERT_SHADER;
                 break;
             case RenderStep::ALL_VIDEOPROCESSOR:
-                m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR;
+                m_EnhancerType = mwsrEnhancer();
                 m_RenderStep1 = RenderStep::CONVERT_SHADER;
                 m_RenderStep2 = RenderStep::UPSCALE_SHADER;
                 m_InfoUpscaler = "MWSR Upscaler";
                 m_InfoSharpener = "MWSR Sharpener";
-                m_InfoAlgo = "Shader MWSR";
+                m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
                 if(m_VendorHDRenabled){
                     m_InfoAlgo = m_InfoAlgo + " (SDR->HDR)";
                 }
@@ -3706,12 +3742,12 @@ bool D3D12VARenderer::initialize(PDECODER_PARAMETERS params)
             // Render Step 1
             switch (m_RenderStep1) {
             case RenderStep::ALL_VIDEOPROCESSOR:
-                m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR;
+                m_EnhancerType = mwsrEnhancer();
                 m_RenderStep1 = (m_IsTextureYUV444 && m_VideoProcessorConvertEnabled) ? RenderStep::CONVERT_VIDEOPROCESSOR : RenderStep::CONVERT_SHADER;
                 m_RenderStep2 = RenderStep::UPSCALE_SHADER;
                 m_InfoUpscaler = "MWSR Upscaler";
                 m_InfoSharpener = "MWSR Sharpener";
-                m_InfoAlgo = "Shader MWSR";
+                m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
                 if(m_VendorHDRenabled){
                     m_InfoAlgo = m_InfoAlgo + " (SDR->HDR)";
                 }
@@ -3724,11 +3760,11 @@ bool D3D12VARenderer::initialize(PDECODER_PARAMETERS params)
             // Render Step 2
             switch (m_RenderStep2) {
             case RenderStep::UPSCALE_VIDEOPROCESSOR:
-                m_EnhancerType = D3D12VideoShaders::Enhancer::MWSR;
+                m_EnhancerType = mwsrEnhancer();
                 m_RenderStep2 = RenderStep::UPSCALE_SHADER;
                 m_InfoUpscaler = "MWSR Upscaler";
                 m_InfoSharpener = "MWSR Sharpener";
-                m_InfoAlgo = "Shader MWSR";
+                m_InfoAlgo = mwsrInfoAlgo(m_EnhancerType);
                 if(m_VendorHDRenabled){
                     m_InfoAlgo = m_InfoAlgo + " (SDR->HDR)";
                 }

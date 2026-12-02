@@ -169,6 +169,18 @@ public:
             [m_MwsrLibrary release];
         }
 
+        if (m_MwsrSharpenTexture != nullptr) {
+            [m_MwsrSharpenTexture release];
+        }
+
+        if (m_MwsrSharpenPipelineState != nullptr) {
+            [m_MwsrSharpenPipelineState release];
+        }
+
+        if (m_MwsrSharpenLibrary != nullptr) {
+            [m_MwsrSharpenLibrary release];
+        }
+
         // Note: CFRelease makes the application crash sometime as the m_TextureCache seems to be cleared before it is called
         // if (m_TextureCache != nullptr) {
         //     CFRelease(m_TextureCache);
@@ -368,6 +380,21 @@ public:
             if (!m_MwsrPipelineState) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                              "Failed to create MWSR pipeline state");
+                return false;
+            }
+        }
+
+        // The Quality mode's sharpening pass, from the upscaled picture into the same layer
+        if (m_MwsrSharpenLibrary) {
+            pipelineDesc = [[MTLRenderPipelineDescriptor new] autorelease];
+            pipelineDesc.vertexFunction = [[m_ShaderLibrary newFunctionWithName:@"vs_draw"] autorelease];
+            pipelineDesc.fragmentFunction = [[m_MwsrSharpenLibrary newFunctionWithName:@"mwsr_sharpen"] autorelease];
+            pipelineDesc.colorAttachments[0].pixelFormat = m_MetalLayer.pixelFormat;
+            [m_MwsrSharpenPipelineState release];
+            m_MwsrSharpenPipelineState = [m_MetalLayer.device newRenderPipelineStateWithDescriptor:pipelineDesc error:nullptr];
+            if (!m_MwsrSharpenPipelineState) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "Failed to create MWSR sharpening pipeline state");
                 return false;
             }
         }
@@ -613,6 +640,8 @@ public:
         // MWSR: the frame converted to RGB at its own size, then drawn by MWSR into the video region, when both axes grow
         bool useMwsr = false;
         mwsr::Constants mwsrConstants{};
+        bool useMwsrSharpen = false;
+        mwsr::SharpenConstants mwsrSharpenConstants{};
         if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX && m_VideoEnhancement->isVideoEnhancementEnabled() && m_IsMWSR && m_MwsrPipelineState) {
             const int inWidth = (int)CVPixelBufferGetWidthOfPlane(pixBuf, 0);
             const int inHeight = (int)CVPixelBufferGetHeightOfPlane(pixBuf, 0);
@@ -657,9 +686,50 @@ public:
                 [rgbEncoder endEncoding];
 
                 // PQ (HDR) takes no margin on the bound, as on Windows
+                // The Quality mode's kernel has its own sharpness, the pass being drawn after it
                 mwsr::Options options;
                 options.hdr = frame->color_trc == AVCOL_TRC_SMPTE2084;
+                options.quality = m_MwsrQuality && m_MwsrSharpenPipelineState;
                 mwsrConstants = mwsr::constants(inWidth, inHeight, m_VideoRegionWidth, m_VideoRegionHeight, options);
+
+                // Quality mode: the upscale draws into a texture of the drawable's size, which the
+                // sharpening pass reads, where the pass has a gain (above 1:1 and below x2, on SDR)
+                if (options.quality) {
+                    mwsrSharpenConstants = mwsr::sharpenConstants(inWidth, inHeight, m_VideoRegionWidth, m_VideoRegionHeight, options.hdr);
+                    useMwsrSharpen = mwsrSharpenConstants.gain > 0.0f;
+                }
+                if (useMwsrSharpen && (m_MwsrSharpenTexture == nullptr ||
+                                       m_MwsrSharpenTexture.width != drawable.texture.width ||
+                                       m_MwsrSharpenTexture.height != drawable.texture.height ||
+                                       m_MwsrSharpenTexture.pixelFormat != m_MetalLayer.pixelFormat)) {
+                    [m_MwsrSharpenTexture release];
+                    MTLTextureDescriptor* sharpenDescriptor = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:m_MetalLayer.pixelFormat
+                                                                                                             width:drawable.texture.width
+                                                                                                            height:drawable.texture.height
+                                                                                                         mipmapped:NO];
+                    sharpenDescriptor.storageMode = MTLStorageModePrivate;
+                    sharpenDescriptor.usage = MTLTextureUsageShaderRead | MTLTextureUsageRenderTarget;
+                    m_MwsrSharpenTexture = [m_MetalLayer.device newTextureWithDescriptor:sharpenDescriptor];
+                    useMwsrSharpen = m_MwsrSharpenTexture != nullptr;
+                }
+
+                if (useMwsrSharpen) {
+                    MTLRenderPassDescriptor* upscalePassDescriptor = [MTLRenderPassDescriptor renderPassDescriptor];
+                    upscalePassDescriptor.colorAttachments[0].texture = m_MwsrSharpenTexture;
+                    upscalePassDescriptor.colorAttachments[0].loadAction = MTLLoadActionClear;
+                    upscalePassDescriptor.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
+                    upscalePassDescriptor.colorAttachments[0].storeAction = MTLStoreActionStore;
+
+                    // The video region of the drawable, as the main pass draws it
+                    id<MTLRenderCommandEncoder> upscaleEncoder = [commandBuffer renderCommandEncoderWithDescriptor:upscalePassDescriptor];
+                    [upscaleEncoder setRenderPipelineState:m_MwsrPipelineState];
+                    [upscaleEncoder setFragmentTexture:m_MwsrRgbTexture atIndex:0];
+                    [upscaleEncoder setFragmentBytes:&mwsrConstants length:sizeof(mwsrConstants) atIndex:1];
+                    [upscaleEncoder setFragmentBuffer:m_CscParamsBuffer offset:0 atIndex:0];
+                    [upscaleEncoder setVertexBuffer:m_VideoVertexBuffer offset:0 atIndex:0];
+                    [upscaleEncoder drawPrimitives:MTLPrimitiveTypeTriangleStrip vertexStart:0 vertexCount:4];
+                    [upscaleEncoder endEncoding];
+                }
             }
         }
 
@@ -733,9 +803,15 @@ public:
         id<MTLRenderCommandEncoder> renderEncoder = [commandBuffer renderCommandEncoderWithDescriptor:renderPassDescriptor];
 
         // Bind textures and buffers then draw the video region
-        [renderEncoder setRenderPipelineState:useMwsr ? m_MwsrPipelineState : m_VideoPipelineState];
+        [renderEncoder setRenderPipelineState:useMwsrSharpen ? m_MwsrSharpenPipelineState :
+                                              useMwsr ? m_MwsrPipelineState : m_VideoPipelineState];
         if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
-            if (useMwsr) {
+            if (useMwsrSharpen) {
+                // The sharpening pass reads the upscaled picture and its constants
+                [renderEncoder setFragmentTexture:m_MwsrSharpenTexture atIndex:0];
+                [renderEncoder setFragmentBytes:&mwsrSharpenConstants length:sizeof(mwsrSharpenConstants) atIndex:1];
+            }
+            else if (useMwsr) {
                 // MWSR reads the RGB frame and its constants
                 [renderEncoder setFragmentTexture:m_MwsrRgbTexture atIndex:0];
                 [renderEncoder setFragmentBytes:&mwsrConstants length:sizeof(mwsrConstants) atIndex:1];
@@ -936,9 +1012,12 @@ public:
         if (@available(macOS 13.0, *) && m_DecoderParams.enableVideoEnhancement) {
             // Check if the user has enable Video enhancement
             m_VideoEnhancement->setVSRcapable(true);
-            // MWSR when it is selected, MetalFX otherwise
-            m_IsMWSR = StreamingPreferences::get()->superResolutionMode == StreamingPreferences::SRM_03;
-            m_VideoEnhancement->setAlgo(m_IsMWSR ? "Shader MWSR" : "MetalFX");
+            // MWSR when one of its modes is selected, MetalFX otherwise
+            const StreamingPreferences::SuperResolutionMode srMode = StreamingPreferences::get()->superResolutionMode;
+            m_IsMWSR = srMode == StreamingPreferences::SRM_03 || srMode == StreamingPreferences::SRM_04;
+            m_MwsrQuality = srMode == StreamingPreferences::SRM_04;
+            m_VideoEnhancement->setAlgo(!m_IsMWSR ? "MetalFX" :
+                                        m_MwsrQuality ? "Shader MWSR Quality" : "Shader MWSR Performance");
         } else {
           m_VideoEnhancement->enableVideoEnhancement(false);
         }
@@ -997,6 +1076,25 @@ public:
                              mwsrError ? mwsrError.localizedDescription.UTF8String : "the shader file is missing");
                 m_IsMWSR = false;
                 m_VideoEnhancement->setAlgo("MetalFX");
+            }
+        }
+
+        // The Quality mode's sharpening pass; without it, MWSR draws in its Performance mode
+        if (m_IsMWSR && m_MwsrQuality) {
+            NSError* sharpenError = nil;
+            QFile sharpenFile(":/enhancer/mwsr-sharpen.metal");
+            if (sharpenFile.open(QIODevice::ReadOnly)) {
+                QString sharpenSource = QString::fromUtf8(sharpenFile.readAll());
+                m_MwsrSharpenLibrary = [device newLibraryWithSource:sharpenSource.toNSString()
+                                                            options:[[MTLCompileOptions new] autorelease]
+                                                              error:&sharpenError];
+            }
+            if (!m_MwsrSharpenLibrary) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "Failed to compile the MWSR sharpening pass, MWSR Performance is used instead: %s",
+                             sharpenError ? sharpenError.localizedDescription.UTF8String : "the shader file is missing");
+                m_MwsrQuality = false;
+                m_VideoEnhancement->setAlgo("Shader MWSR Performance");
             }
         }
 
@@ -1269,6 +1367,12 @@ private:
     id<MTLTexture> m_MwsrRgbTexture = nullptr;
     int m_VideoRegionWidth = 0;
     int m_VideoRegionHeight = 0;
+
+    // MWSR Quality: the upscale draws into m_MwsrSharpenTexture, then the sharpening pass into the layer
+    bool m_MwsrQuality = false;
+    id<MTLLibrary> m_MwsrSharpenLibrary = nullptr;
+    id<MTLRenderPipelineState> m_MwsrSharpenPipelineState = nullptr;
+    id<MTLTexture> m_MwsrSharpenTexture = nullptr;
 };
 
 @implementation DisplayLinkDelegate {

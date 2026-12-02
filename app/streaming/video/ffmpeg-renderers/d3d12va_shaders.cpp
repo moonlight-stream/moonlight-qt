@@ -185,6 +185,9 @@ D3D12VideoShaders::D3D12VideoShaders(
     case Enhancer::MWSR:
         initializeMWSR();
         break;
+    case Enhancer::MWSR_QUALITY:
+        initializeMWSR(true);
+        break;
     case Enhancer::RCAS:
         initializeRCAS();
         break;
@@ -346,6 +349,7 @@ bool D3D12VideoShaders::isUpscaler(Enhancer enhancer)
     case Enhancer::FSR1:
     case Enhancer::NIS:
     case Enhancer::MWSR:
+    case Enhancer::MWSR_QUALITY:
         return true;
     default:
         return false;
@@ -366,6 +370,7 @@ bool D3D12VideoShaders::isSharpener(Enhancer enhancer)
     case Enhancer::FSR1:
     case Enhancer::NIS:
     case Enhancer::MWSR:
+    case Enhancer::MWSR_QUALITY:
     case Enhancer::RCAS:
     case Enhancer::NIS_SHARPENER:
         return true;
@@ -1963,10 +1968,14 @@ bool D3D12VideoShaders::initializeSGSR1()
  *
  * \return bool True if initialization succeeded
  */
-bool D3D12VideoShaders::initializeMWSR()
+bool D3D12VideoShaders::initializeMWSR(bool quality)
 {
-    // 1 SRV heap / 1 RTV heap
-    createDescriptorHeaps(1, 1, 0);
+    // The Quality mode adds a sharpening pass after the upscale, only where it has a gain
+    // (above 1:1 and below x2, on SDR): elsewhere both modes draw the upscale alone
+    m_MWSRSharpen = quality && mwsr::sharpenGain(m_InWidth, m_InHeight, m_OutWidth, m_OutHeight, true, m_IsHDR) > 0.0;
+
+    // 1 SRV heap / 1 RTV heap, plus the SRV and RTV of the intermediate texture for the sharpening pass
+    createDescriptorHeaps(m_MWSRSharpen ? 2 : 1, m_MWSRSharpen ? 2 : 1, 0);
 
     // Create SRVs for m_TextureIn
     if (!updateShaderResourceView(m_TextureIn.Get())) {
@@ -1979,6 +1988,22 @@ bool D3D12VideoShaders::initializeMWSR()
         return false;
     }
     SDL_Log("Created RTV for output texture");
+
+    // The upscale draws into an intermediate texture of the output's size, which the sharpening pass reads
+    if (m_MWSRSharpen) {
+        const DXGI_FORMAT formatOut = m_TextureOut->GetDesc().Format;
+        if (!createTexture(m_TextureInterm, m_OutWidth, m_OutHeight, formatOut,
+                           D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "createTexture(m_TextureInterm) failed");
+            return false;
+        }
+        // RTV index 1 for the upscale, SRV index 1 for the sharpening pass
+        if (!createRTVforResource(m_TextureInterm.Get(), 1, formatOut) ||
+                !createSRVforResource(m_TextureInterm.Get(), 1, formatOut)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Views of the MWSR intermediate texture failed");
+            return false;
+        }
+    }
 
     // Select the shader file for this scale
     const mwsr::Regime regime = mwsr::regime(m_InWidth, m_InHeight, m_OutWidth, m_OutHeight);
@@ -2117,11 +2142,70 @@ bool D3D12VideoShaders::initializeMWSR()
     }
     SDL_Log("Pixel Shader compiled successfully");
 
+    // Sharpening pass of the Quality mode, its vertex shader being the upscale's
+    ComPtr<IDxcBlob> shaderBlobSharpenPS;
+    if (m_MWSRSharpen) {
+        QFile fileSharpen(":/enhancer/mwsr-sharpen.hlsl");
+        if (!fileSharpen.open(QIODevice::ReadOnly)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Cannot open mwsr-sharpen.hlsl for Pixel shader");
+            return false;
+        }
+        QByteArray hlslSourceSharpen = fileSharpen.readAll();
+        fileSharpen.close();
+
+        DxcBuffer sourceBufferSharpen = {};
+        sourceBufferSharpen.Ptr = hlslSourceSharpen.data();
+        sourceBufferSharpen.Size = hlslSourceSharpen.size();
+        sourceBufferSharpen.Encoding = DXC_CP_UTF8;
+
+        m_Args = {
+            L"-E",  L"MwsrSharpenPS",
+            L"-T",  L"ps_6_0",
+            L"-O3",
+            L"-Qstrip_reflect",
+            L"-Qstrip_debug",
+        };
+
+        m_hr = compiler->Compile(
+            &sourceBufferSharpen,
+            m_Args.data(),
+            (UINT32)m_Args.size(),
+            includeHandler.Get(),
+            IID_PPV_ARGS(&result));
+        if(!verifyHResult(m_hr, "compiler->Compile(... sourceBufferSharpen)")){
+            return false;
+        }
+
+        if(result){
+            ComPtr<IDxcBlobEncoding> errorsBlob;
+            m_hr = result->GetErrorBuffer(&errorsBlob);
+            if(!verifyHResult(m_hr, "result->GetErrorBuffer(&errorsBlob)")){
+                if (errorsBlob) {
+                    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Sharpening PS compile error: %s",
+                                 (char*)errorsBlob->GetBufferPointer());
+                }
+                return false;
+            }
+        }
+
+        ComPtr<IDxcBlobUtf16> shaderNameSharpen;
+        m_hr = result->GetOutput(DXC_OUT_OBJECT, IID_PPV_ARGS(&shaderBlobSharpenPS), &shaderNameSharpen);
+        if (!verifyHResult(m_hr, "result->GetOutput(DXC_OUT_OBJECT, ...)")) {
+            return false;
+        }
+        if (!shaderBlobSharpenPS || shaderBlobSharpenPS->GetBufferSize() == 0) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "Shader blob Sharpening Pixel shader is empty!");
+            return false;
+        }
+        SDL_Log("Sharpening Pixel Shader compiled successfully");
+    }
+
     // Descriptor Range
     CD3DX12_DESCRIPTOR_RANGE1 srvRange = {};
     srvRange.Init(D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0);  // 1 SRV, t0 (RGB)
 
     // Root Parameters : descriptor table (index 0)
+    // The sharpening pass uses the same signature: its constants at b0 and the intermediate texture at t0
     CD3DX12_ROOT_PARAMETER1 rootParameters[2] = {};
     // index 0 : CBV b0 → MwsrConstants
     rootParameters[0].InitAsConstantBufferView(
@@ -2200,8 +2284,10 @@ bool D3D12VideoShaders::initializeMWSR()
     }
 
     // HDR takes no margin on the upscale and no sharpening on the reduction
+    // The Quality mode's kernel has its own sharpness, the pass being drawn after it
     mwsr::Options options;
     options.hdr = m_IsHDR;
+    options.quality = quality;
     const mwsr::Constants constants = mwsr::constants(m_InWidth, m_InHeight, m_OutWidth, m_OutHeight, options);
 
     // Map → memcpy → Unmap
@@ -2210,6 +2296,27 @@ bool D3D12VideoShaders::initializeMWSR()
     m_MWSRConstantBuffer->Map(0, &readRangeCB, &pDataCB);
     memcpy(pDataCB, &constants, sizeof(mwsr::Constants));
     m_MWSRConstantBuffer->Unmap(0, nullptr);
+
+    // The sharpening pass's constants: the output's texel and the gain at this scale
+    if (m_MWSRSharpen) {
+        CD3DX12_RESOURCE_DESC resDescSharpenCB = CD3DX12_RESOURCE_DESC::Buffer((sizeof(mwsr::SharpenConstants) + 255) & ~255);
+        m_hr = m_Device->CreateCommittedResource(
+            &heapPropsCB,
+            D3D12_HEAP_FLAG_NONE,
+            &resDescSharpenCB,
+            D3D12_RESOURCE_STATE_GENERIC_READ,
+            nullptr,
+            IID_PPV_ARGS(&m_MWSRSharpenConstantBuffer));
+        if (!verifyHResult(m_hr, "CreateCommittedResource MWSRSharpenConstantBuffer")) {
+            return false;
+        }
+
+        const mwsr::SharpenConstants sharpenConstants = mwsr::sharpenConstants(m_InWidth, m_InHeight, m_OutWidth, m_OutHeight, m_IsHDR);
+        void* pDataSharpenCB = nullptr;
+        m_MWSRSharpenConstantBuffer->Map(0, &readRangeCB, &pDataSharpenCB);
+        memcpy(pDataSharpenCB, &sharpenConstants, sizeof(mwsr::SharpenConstants));
+        m_MWSRSharpenConstantBuffer->Unmap(0, nullptr);
+    }
 
     // Pipeline State Object
     D3D12_GRAPHICS_PIPELINE_STATE_DESC psoDesc = {};
@@ -2240,7 +2347,19 @@ bool D3D12VideoShaders::initializeMWSR()
     }
     SDL_Log("Pipeline State Object created successfully");
 
-    SDL_Log("initializeMWSR completed successfully");
+    // The sharpening pass draws into the same format as the output
+    if (m_MWSRSharpen) {
+        psoDesc.PS = CD3DX12_SHADER_BYTECODE(shaderBlobSharpenPS->GetBufferPointer(), shaderBlobSharpenPS->GetBufferSize());
+        m_hr = m_Device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_PipelineStateMWSRSharpen));
+        if(!verifyHResult(m_hr, "m_Device->CreateGraphicsPipelineState(&psoDesc, IID_PPV_ARGS(&m_PipelineStateMWSRSharpen));")){
+            return false;
+        }
+        SDL_Log("Sharpening Pipeline State Object created successfully");
+    }
+
+    SDL_Log("initializeMWSR completed successfully (%s mode%s)",
+            quality ? "Quality" : "Performance",
+            m_MWSRSharpen ? ", with its sharpening pass" : "");
 
     return true;
 }
@@ -2580,6 +2699,7 @@ void D3D12VideoShaders::draw(
         applySGSR1();
         break;
     case Enhancer::MWSR:
+    case Enhancer::MWSR_QUALITY:
         applyMWSR();
         break;
     case Enhancer::RCAS:
@@ -3085,17 +3205,53 @@ bool D3D12VideoShaders::applyMWSR()
     m_GraphicsCommandList->RSSetViewports(1, &m_Viewport);
     m_GraphicsCommandList->RSSetScissorRects(1, &m_ScissorRect);
 
+    // The upscale draws into the output (RTV 0), or into the intermediate texture (RTV 1) for the sharpening pass
     CD3DX12_CPU_DESCRIPTOR_HANDLE rtvHandle(m_DescriptorHeapRTV->GetCPUDescriptorHandleForHeapStart());
+    const bool sharpen = m_MWSRSharpen && m_PipelineStateMWSRSharpen && m_MWSRSharpenConstantBuffer;
+    CD3DX12_CPU_DESCRIPTOR_HANDLE rtvHandleUpscale(rtvHandle, sharpen ? 1 : 0, m_DescriptorSizeRTV);
 
-    m_GraphicsCommandList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+    m_GraphicsCommandList->OMSetRenderTargets(1, &rtvHandleUpscale, FALSE, nullptr);
 
     // Clear the texture in black
     const float clearColor[4] = { 0.0f, 0.0f, 0.0f, 1.0f };
-    m_GraphicsCommandList->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
+    m_GraphicsCommandList->ClearRenderTargetView(rtvHandleUpscale, clearColor, 0, nullptr);
 
     // Set primitive topology (triangle) and draw fullscreen triangle with SV_VertexID
     m_GraphicsCommandList->IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
     m_GraphicsCommandList->DrawInstanced(3, 1, 0, 0);
+
+    // Quality mode: the sharpening pass reads the upscaled picture and draws it into the output
+    if (sharpen) {
+        barriers[0] = CD3DX12_RESOURCE_BARRIER::Transition(
+            m_TextureInterm.Get(),
+            D3D12_RESOURCE_STATE_RENDER_TARGET,
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+            );
+        m_GraphicsCommandList->ResourceBarrier(1, barriers);
+
+        m_GraphicsCommandList->SetPipelineState(m_PipelineStateMWSRSharpen.Get());
+        m_GraphicsCommandList->SetGraphicsRootConstantBufferView(0, m_MWSRSharpenConstantBuffer->GetGPUVirtualAddress());
+
+        // SRV index 1: the intermediate texture
+        CD3DX12_GPU_DESCRIPTOR_HANDLE gpuHandleInterm(
+            m_DescriptorHeapCBV_SRV_UAV->GetGPUDescriptorHandleForHeapStart(),
+            1,
+            m_DescriptorSizeCBV_SRV_UAV
+            );
+        m_GraphicsCommandList->SetGraphicsRootDescriptorTable(1, gpuHandleInterm);
+
+        m_GraphicsCommandList->OMSetRenderTargets(1, &rtvHandle, FALSE, nullptr);
+        m_GraphicsCommandList->ClearRenderTargetView(rtvHandle, clearColor, 0, nullptr);
+        m_GraphicsCommandList->DrawInstanced(3, 1, 0, 0);
+
+        // Back to a render target for the next frame's upscale
+        barriers[0] = CD3DX12_RESOURCE_BARRIER::Transition(
+            m_TextureInterm.Get(),
+            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+            D3D12_RESOURCE_STATE_RENDER_TARGET
+            );
+        m_GraphicsCommandList->ResourceBarrier(1, barriers);
+    }
 
     NbrBarriers = 0;
     if(m_InputTextureStateOut != D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE){

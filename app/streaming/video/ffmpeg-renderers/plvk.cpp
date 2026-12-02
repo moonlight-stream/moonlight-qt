@@ -1,3 +1,6 @@
+// Before any Windows header, whose min and max macros would break std::min and std::max
+#include "shaders/enhancer/MWSR/mwsr.h"
+
 #include "plvk.h"
 
 #include "streaming/session.h"
@@ -57,8 +60,8 @@ public:
     DrmMasterLocker& operator=(DrmMasterLocker&&) noexcept = delete;
 };
 
-// MWSR's hook takes its HDR (PQ) and 4:4:4 variants from its parameters
-static void setMwsrParameters(const pl_hook* hook, bool hdr, bool yuv444)
+// MWSR's hook takes its HDR (PQ), 4:4:4 and Quality variants from its parameters
+static void setMwsrParameters(const pl_hook* hook, bool hdr, bool yuv444, bool quality)
 {
     if (hook == nullptr) {
         return;
@@ -70,6 +73,9 @@ static void setMwsrParameters(const pl_hook* hook, bool hdr, bool yuv444)
         }
         else if (strcmp(par.name, "MWSR_CHROMA444") == 0) {
             par.data->i = yuv444 ? 1 : 0;
+        }
+        else if (strcmp(par.name, "MWSR_QUALITY") == 0) {
+            par.data->i = quality ? 1 : 0;
         }
     }
 }
@@ -194,6 +200,8 @@ PlVkRenderer::~PlVkRenderer()
         for (int i = 0; i < (int)SDL_arraysize(m_Textures); i++) {
             pl_tex_destroy(m_Vulkan->gpu, &m_Textures[i]);
         }
+
+        pl_tex_destroy(m_Vulkan->gpu, &m_MwsrSharpenTex);
     }
 
     {
@@ -464,6 +472,7 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "Vulkan rendering device chosen: %s",
                 deviceProps->deviceName);
+    m_IsDiscreteGPU = deviceProps->deviceType == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU;
     return true;
 }
 
@@ -701,16 +710,19 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     if (m_VideoEnhancement->isVideoEnhancementEnabled()) {
 
         // MWSR: one text for SDR and HDR, each hook told by its parameters which one it draws
+        // Auto runs its Quality mode on a dGPU and its Performance mode otherwise
         const StreamingPreferences::SuperResolutionMode srMode = StreamingPreferences::get()->superResolutionMode;
-        const bool isMWSR = srMode == StreamingPreferences::SRM_03 || srMode == StreamingPreferences::SRM_00;
+        const bool isMWSR = srMode == StreamingPreferences::SRM_00 || srMode == StreamingPreferences::SRM_03 ||
+                            srMode == StreamingPreferences::SRM_04;
         const bool isYUV444 = (params->videoFormat & VIDEO_FORMAT_MASK_YUV444) != 0;
+        m_MwsrQuality = srMode == StreamingPreferences::SRM_04 || (srMode == StreamingPreferences::SRM_00 && m_IsDiscreteGPU);
 
         // FSR1 (SDR)
         // The shader has been customized to set the sharpening at 0.75
         std::string FsrShader = loadGLSL(isMWSR ? ":/enhancer/mwsr-up.hook" : ":/enhancer/FSR1.glsl");
         m_FsrHook = pl_mpv_user_shader_parse(m_Vulkan->gpu, FsrShader.c_str(), FsrShader.size());
         if (isMWSR) {
-            setMwsrParameters(m_FsrHook, false, isYUV444);
+            setMwsrParameters(m_FsrHook, false, isYUV444, m_MwsrQuality);
         }
         m_RenderParams.hooks     = &m_FsrHook;
         m_RenderParams.num_hooks = m_FsrHook ? 1 : 0;
@@ -723,7 +735,7 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
             std::string FsrShaderHDR = isMWSR ? FsrShader : loadGLSL(":/enhancer/FSR1_HDR.glsl");
             m_FsrHookHDR = pl_mpv_user_shader_parse(m_Vulkan->gpu, FsrShaderHDR.c_str(), FsrShaderHDR.size());
             if (isMWSR) {
-                setMwsrParameters(m_FsrHookHDR, true, isYUV444);
+                setMwsrParameters(m_FsrHookHDR, true, isYUV444, m_MwsrQuality);
             }
             m_RenderParamsHDR.hooks     = &m_FsrHookHDR;
             m_RenderParamsHDR.num_hooks = m_FsrHookHDR ? 1 : 0;
@@ -737,6 +749,13 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
         // (renderMwsrPlanes), the hook above being kept for the other frames
         if (isMWSR) {
             m_MwsrPlanesShader = loadGLSL(":/enhancer/mwsr-up-planes.glsl");
+            // The Quality mode's pass after it, without which the hook draws every frame
+            if (m_MwsrQuality) {
+                m_MwsrSharpenShader = loadGLSL(":/enhancer/mwsr-sharpen-planes.glsl");
+                if (m_MwsrSharpenShader.empty()) {
+                    m_MwsrPlanesShader.clear();
+                }
+            }
             if (!m_MwsrPlanesShader.empty()) {
                 m_MwsrDispatch = pl_dispatch_create(m_Log, m_Vulkan->gpu);
             }
@@ -754,7 +773,8 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
             SDL_Vulkan_GetDrawableSize(m_Window, &drawableWidth, &drawableHeight);
             m_VideoEnhancement->setRatio(static_cast<float>(drawableHeight) / static_cast<float>(params->height));
 
-            m_VideoEnhancement->setAlgo(isMWSR ? "Shader MWSR" : "Shader FSR1");
+            m_VideoEnhancement->setAlgo(!isMWSR ? "Shader FSR1" :
+                                        m_MwsrQuality ? "Shader MWSR Quality" : "Shader MWSR Performance");
         }
     }
 
@@ -896,7 +916,33 @@ bool PlVkRenderer::renderMwsrPlanes(const AVFrame* frame, const pl_frame* image,
 
     const bool hdr = frame->color_trc == AVCOL_TRC_SMPTE2084;
     const std::string header = std::string("#define MWSR_HDR ") + (hdr ? "1" : "0") +
-                               "\n#define MWSR_CHROMA444 " + (m_MwsrYUV444 ? "1" : "0") + "\n" + m_MwsrPlanesShader;
+                               "\n#define MWSR_CHROMA444 " + (m_MwsrYUV444 ? "1" : "0") +
+                               "\n#define MWSR_QUALITY " + (m_MwsrQuality ? "1" : "0") + "\n" + m_MwsrPlanesShader;
+
+    // The quality mode's sharpening pass, where it has a gain (above 1:1 and below x2, on SDR): the
+    // upscale then draws into a texture of the target's size, which the pass reads
+    const float gain = m_MwsrQuality ?
+                           (float)mwsr::sharpenGain((int)lroundf(srcW), (int)lroundf(srcH),
+                                                    (int)lroundf(dstW), (int)lroundf(dstH), true, hdr) : 0.0f;
+    pl_tex upscaleTarget = fbo;
+    if (gain > 0.0f) {
+        pl_fmt format = fbo->params.format;
+        if (!(format->caps & PL_FMT_CAP_SAMPLEABLE)) {
+            format = pl_find_fmt(m_Vulkan->gpu, PL_FMT_UNORM, 4, 16, 16, (pl_fmt_caps)(PL_FMT_CAP_SAMPLEABLE | PL_FMT_CAP_RENDERABLE));
+        }
+        pl_tex_params texParams = {};
+        texParams.w = fbo->params.w;
+        texParams.h = fbo->params.h;
+        texParams.format = format;
+        texParams.sampleable = true;
+        texParams.renderable = true;
+        if (format == nullptr || !pl_tex_recreate(m_Vulkan->gpu, &m_MwsrSharpenTex, &texParams)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "MWSR: no texture for the quality pass, the hook takes over");
+            m_MwsrPlanesShader.clear();
+            return false;
+        }
+        upscaleTarget = m_MwsrSharpenTex;
+    }
 
     pl_custom_shader custom = {};
     custom.header = header.c_str();
@@ -941,7 +987,7 @@ bool PlVkRenderer::renderMwsrPlanes(const AVFrame* frame, const pl_frame* image,
     }
     pl_dispatch_params dispatch = {};
     dispatch.shader = &sh;
-    dispatch.target = fbo;
+    dispatch.target = upscaleTarget;
     dispatch.rect = rect;
     bool dispatched = pl_dispatch_finish(m_MwsrDispatch, &dispatch);
     if (image->release) {
@@ -953,10 +999,68 @@ bool PlVkRenderer::renderMwsrPlanes(const AVFrame* frame, const pl_frame* image,
         return false;
     }
 
+    // Quality mode: the sharpening pass, from the upscaled picture to the target, within the same rect
+    if (upscaleTarget != fbo && !renderMwsrSharpen(fbo, rect, gain)) {
+        return false;
+    }
+
     if (!m_MwsrPlanesInUse) {
         m_MwsrPlanesInUse = true;
-        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "MWSR drawn in one pass from the decoder's planes (%dx%d to %dx%d)",
-                    (int)srcW, (int)srcH, (int)dstW, (int)dstH);
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "MWSR (%s) drawn in one pass from the decoder's planes (%dx%d to %dx%d)%s",
+                    m_MwsrQuality ? "Quality" : "Performance", (int)srcW, (int)srcH, (int)dstW, (int)dstH,
+                    upscaleTarget != fbo ? ", then its sharpening pass" : "");
+    }
+    return true;
+}
+
+// The quality mode's sharpening pass (mwsr-sharpen-planes.glsl): it reads the picture the upscale
+// drew into m_MwsrSharpenTex and draws it into the target's rect, sharpened by the gain
+bool PlVkRenderer::renderMwsrSharpen(pl_tex fbo, const pl_rect2d& rect, float gain)
+{
+    pl_shader_desc desc = {};
+    desc.desc.name = "mwsr_up";
+    desc.desc.type = PL_DESC_SAMPLED_TEX;
+    desc.binding.object = m_MwsrSharpenTex;
+    desc.binding.address_mode = PL_TEX_ADDRESS_CLAMP;
+    desc.binding.sample_mode = PL_TEX_SAMPLE_NEAREST;
+
+    const float rmin[2] = { (float)rect.x0, (float)rect.y0 };
+    const float rmax[2] = { (float)(rect.x1 - 1), (float)(rect.y1 - 1) };
+    pl_shader_var vars[3] = {};
+    vars[0].var = pl_var_vec2("mwsr_rmin");
+    vars[0].data = rmin;
+    vars[1].var = pl_var_vec2("mwsr_rmax");
+    vars[1].data = rmax;
+    vars[2].var = pl_var_float("mwsr_gain");
+    vars[2].data = &gain;
+
+    pl_custom_shader custom = {};
+    custom.header = m_MwsrSharpenShader.c_str();
+    custom.description = "MWSR (MoonlightWeb Super Resolution) quality pass";
+    custom.body = "color = mwsrSharpen();";
+    custom.input = PL_SHADER_SIG_NONE;
+    custom.output = PL_SHADER_SIG_COLOR;
+    custom.descriptors = &desc;
+    custom.num_descriptors = 1;
+    custom.variables = vars;
+    custom.num_variables = 3;
+
+    pl_shader sh = pl_dispatch_begin(m_MwsrDispatch);
+    if (!pl_shader_custom(sh, &custom)) {
+        pl_dispatch_abort(m_MwsrDispatch, &sh);
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "MWSR: the quality pass was refused, the hook takes over");
+        m_MwsrPlanesShader.clear();
+        return false;
+    }
+
+    pl_dispatch_params dispatch = {};
+    dispatch.shader = &sh;
+    dispatch.target = fbo;
+    dispatch.rect = rect;
+    if (!pl_dispatch_finish(m_MwsrDispatch, &dispatch)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "MWSR: the quality pass failed, the hook takes over");
+        m_MwsrPlanesShader.clear();
+        return false;
     }
     return true;
 }

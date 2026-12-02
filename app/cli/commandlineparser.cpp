@@ -310,11 +310,12 @@ StreamCommandLineParser::StreamCommandLineParser()
         {"driver",                     StreamingPreferences::SRM_01},
         {"video-processor",            StreamingPreferences::SRM_02},
         {"mwsr-upscaler",              StreamingPreferences::SRM_03},
-        {"fsr1-upscaler",              StreamingPreferences::SRM_04},
-        {"nis-upscaler",               StreamingPreferences::SRM_05},
-        {"sgsr1-upscaler",             StreamingPreferences::SRM_06},
-        {"rcas-sharpener",             StreamingPreferences::SRM_07},
-        {"nis-sharpener",              StreamingPreferences::SRM_08},
+        {"mwsr-quality-upscaler",      StreamingPreferences::SRM_04},
+        {"fsr1-upscaler",              StreamingPreferences::SRM_05},
+        {"nis-upscaler",               StreamingPreferences::SRM_06},
+        {"sgsr1-upscaler",             StreamingPreferences::SRM_07},
+        {"rcas-sharpener",             StreamingPreferences::SRM_08},
+        {"nis-sharpener",              StreamingPreferences::SRM_09},
     };
     m_VideoCodecMap = {
         {"auto",  StreamingPreferences::VCC_AUTO},

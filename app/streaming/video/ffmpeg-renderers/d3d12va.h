@@ -128,6 +128,8 @@ private:
     bool checkDecoderType();
     bool setupResources();
     void enhanceAutoSelection();
+    D3D12VideoShaders::Enhancer mwsrEnhancer() const;
+    static std::string mwsrInfoAlgo(D3D12VideoShaders::Enhancer enhancer);
     bool enableAMDVideoSuperResolution(bool activate = true, bool logInfo = true);
     bool enableIntelVideoSuperResolution(bool activate = true, bool logInfo = true);
     bool enableNvidiaVideoSuperResolution(bool activate = true, bool logInfo = true);

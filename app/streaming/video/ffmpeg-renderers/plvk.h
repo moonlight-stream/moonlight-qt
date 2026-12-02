@@ -87,6 +87,7 @@ private:
 
     // MWSR in one pass from the decoder's planes, when Video Enhancement takes MWSR
     bool renderMwsrPlanes(const AVFrame* frame, const pl_frame* image, const pl_frame* target);
+    bool renderMwsrSharpen(pl_tex fbo, const pl_rect2d& rect, float gain);
 
     // The backend renderer if we're frontend-only
     IFFmpegRenderer* m_Backend;
@@ -166,6 +167,12 @@ private:
     std::string m_MwsrPlanesShader;
     bool m_MwsrYUV444 = false;
     bool m_MwsrPlanesInUse = false;
+
+    // MWSR's mode: Quality (the upscale, then a sharpening pass) on a dGPU, Performance otherwise
+    bool m_IsDiscreteGPU = false;
+    bool m_MwsrQuality = false;
+    std::string m_MwsrSharpenShader;
+    pl_tex m_MwsrSharpenTex = nullptr;
 
     // Vulkan functions we call directly
     PFN_vkDestroySurfaceKHR fn_vkDestroySurfaceKHR = nullptr;

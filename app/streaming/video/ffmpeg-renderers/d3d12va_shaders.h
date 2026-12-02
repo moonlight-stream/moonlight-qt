@@ -34,6 +34,7 @@ public:
         FSR1,
         SGSR1,
         MWSR,
+        MWSR_QUALITY,
         RCAS,
         COPY
     };
@@ -94,6 +95,10 @@ private:
 
     // MWSR
     ComPtr<ID3D12Resource> m_MWSRConstantBuffer;
+    // MWSR Quality: the upscale draws into m_TextureInterm, then the sharpening pass draws it to the output
+    bool m_MWSRSharpen = false;
+    ComPtr<ID3D12Resource> m_MWSRSharpenConstantBuffer;
+    ComPtr<ID3D12PipelineState> m_PipelineStateMWSRSharpen;
 
     struct alignas(16) RootConsts
     {
@@ -231,7 +236,7 @@ private:
     bool initializeNIS(bool isUpscaling = true);
     bool initializeFSR1();
     bool initializeSGSR1();
-    bool initializeMWSR();
+    bool initializeMWSR(bool quality = false);
     bool initializeRCAS();
     bool initializeCOPY();
 

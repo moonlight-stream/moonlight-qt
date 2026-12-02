@@ -27,7 +27,9 @@
 // an RGB picture whose chroma is interpolated straight from its own grid.
 // libplacebo's colour mapping to the target follows in the same pass (plvk.cpp).
 //
-// Set by PlVkRenderer before this text: MWSR_HDR and MWSR_CHROMA444 (0 or 1). Bound by it:
+// In the quality mode, PlVkRenderer draws mwsr-sharpen-planes.glsl after it, where the pass has a gain.
+//
+// Set by PlVkRenderer before this text: MWSR_HDR, MWSR_CHROMA444 and MWSR_QUALITY (0 or 1). Bound by it:
 //   mwsr_luma, mwsr_chroma    the planes, linear and clamped
 //   mwsr_yuv0..2, mwsr_yuvc   the rows and offset of the YCbCr to RGB transform
 //   mwsr_pt, mwsr_dims        the luma texel and the luma texture's size
@@ -71,7 +73,15 @@ vec4 mwsrPlanes() {
     float smin = min(scale.x, scale.y);
     float sl = clamp(smin, 1.07, 4.0);
     float x = log(sl);
-    float force = 1.0 + (1.35 - 1.0) * clamp(log(sl / 1.3333333333333333) / log(2.0 / 1.3333333333333333), 0.0, 1.0);
+    // where the force starts from: the quality mode's kernel, or the performance mode's, 1 on HDR
+#if MWSR_HDR
+    float base = 1.0;
+#elif MWSR_QUALITY
+    float base = 1.0;
+#else
+    float base = 1.15;
+#endif
+    float force = base + (1.35 - base) * clamp(log(sl / 1.3333333333333333) / log(2.0 / 1.3333333333333333), 0.0, 1.0);
     float strength = clamp((smin - 1.0) / (1.07 - 1.0), 0.0, 1.0);
     float kc = 0.6353583202388096 + x * (0.021845681633595574 + x * 0.12781268100437676);
     float kg = (-0.1288413863403059 + x * (2.5844683855070816 + x * -1.260092021482419)) * force * strength;
