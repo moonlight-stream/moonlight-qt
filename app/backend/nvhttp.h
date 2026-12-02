@@ -182,6 +182,25 @@ public:
     QImage
     getBoxArt(int appId);
 
+    /**
+     * @brief Fetch the text contents of the host clipboard.
+     *
+     * @param[out] text Text contents of the host clipboard. Only modified on success.
+     * @return True if the host returned its clipboard, false if the request failed
+     *         or the host refused to share its clipboard.
+     */
+    bool
+    getClipboardText(QString &text);
+
+    /**
+     * @brief Replace the text contents of the host clipboard.
+     *
+     * @param text Text to place on the host clipboard.
+     * @return True if the host accepted the new clipboard contents.
+     */
+    bool
+    setClipboardText(const QString &text);
+
     static
     QVector<NvDisplayMode>
     getDisplayModeList(QString serverInfo);
@@ -197,7 +216,19 @@ private:
                    QString command,
                    QString arguments,
                    int timeoutMs,
-                   NvLogLevel logLevel);
+                   NvLogLevel logLevel,
+                   const QByteArray &postData = QByteArray(),
+                   bool usePost = false);
+
+    /**
+     * @brief Describe why a clipboard request was refused by the host.
+     *
+     * @param statusCode HTTP status code returned by the host.
+     * @return A human readable description of the failure.
+     */
+    static
+    QString
+    describeClipboardError(int statusCode);
 
     NvAddress m_Address;
     QNetworkAccessManager* m_Nam;

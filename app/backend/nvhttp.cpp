@@ -408,6 +408,93 @@ NvHTTP::getBoxArt(int appId)
     return image;
 }
 
+QString
+NvHTTP::describeClipboardError(int statusCode)
+{
+    switch (statusCode) {
+    case 400:
+        return "The host does not support this clipboard operation";
+    case 401:
+        return "The host denied clipboard access for this client. "
+               "Grant the clipboard permissions for this client in the host's web UI";
+    case 403:
+        return "The client is not connected to a stream on the host";
+    case 500:
+        return "The host failed to update its clipboard";
+    default:
+        return QString("The host returned an unexpected status code (%1)").arg(statusCode);
+    }
+}
+
+bool
+NvHTTP::getClipboardText(QString &text)
+{
+    QNetworkReply* reply = nullptr;
+
+    try {
+        reply = openConnection(m_BaseUrlHttps,
+                               "actions/clipboard",
+                               "type=text",
+                               REQUEST_TIMEOUT_MS,
+                               NvLogLevel::NVLL_ERROR);
+    }
+    catch (const GfeHttpResponseException& e) {
+        qWarning() << "Failed to get the host clipboard:" << e.what();
+        return false;
+    }
+    catch (const QtNetworkReplyException& e) {
+        qWarning() << "Failed to get the host clipboard:" << e.what();
+        return false;
+    }
+
+    int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    QByteArray data = reply->readAll();
+    delete reply;
+
+    if (statusCode != 200) {
+        qWarning() << "Failed to get the host clipboard:" << describeClipboardError(statusCode);
+        return false;
+    }
+
+    text = QString::fromUtf8(data);
+    return true;
+}
+
+bool
+NvHTTP::setClipboardText(const QString &text)
+{
+    QNetworkReply* reply = nullptr;
+
+    try {
+        reply = openConnection(m_BaseUrlHttps,
+                               "actions/clipboard",
+                               "type=text",
+                               REQUEST_TIMEOUT_MS,
+                               NvLogLevel::NVLL_ERROR,
+                               text.toUtf8(),
+                               true);
+    }
+    catch (const GfeHttpResponseException& e) {
+        qWarning() << "Failed to set the host clipboard:" << e.what();
+        return false;
+    }
+    catch (const QtNetworkReplyException& e) {
+        qWarning() << "Failed to set the host clipboard:" << e.what();
+        return false;
+    }
+
+    int statusCode = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    reply->readAll();
+    delete reply;
+
+    if (statusCode != 200) {
+        qWarning() << "Failed to set the host clipboard:" << describeClipboardError(statusCode);
+        return false;
+    }
+
+    return true;
+}
+
 QByteArray
 NvHTTP::getXmlStringFromHex(QString xml,
                             QString tagName)
@@ -488,7 +575,9 @@ NvHTTP::openConnection(QUrl baseUrl,
                        QString command,
                        QString arguments,
                        int timeoutMs,
-                       NvLogLevel logLevel)
+                       NvLogLevel logLevel,
+                       const QByteArray &postData,
+                       bool usePost)
 {
     // Port must be set
     Q_ASSERT(baseUrl.port(0) != 0);
@@ -523,7 +612,14 @@ NvHTTP::openConnection(QUrl baseUrl,
 #endif
 
     auto sslErrorsConnection = connect(m_Nam, &QNetworkAccessManager::sslErrors, this, &NvHTTP::handleSslErrors);
-    QNetworkReply* reply = m_Nam->get(request);
+    QNetworkReply* reply;
+    if (usePost) {
+        request.setHeader(QNetworkRequest::ContentTypeHeader, "text/plain; charset=utf-8");
+        reply = m_Nam->post(request, postData);
+    }
+    else {
+        reply = m_Nam->get(request);
+    }
     QEventLoop loop;
 
     // Connect the quit signals

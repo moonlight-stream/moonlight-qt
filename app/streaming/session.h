@@ -11,6 +11,7 @@
 #include "video/decoder.h"
 #include "audio/renderers/renderer.h"
 #include "video/overlaymanager.h"
+#include "clipboard.h"
 
 class SupportedVideoFormatList : public QList<int>
 {
@@ -125,6 +126,16 @@ public:
     void flushWindowEvents();
 
     void setShouldExit(bool quitHostApp = false);
+
+    /**
+     * @brief Send the local clipboard contents to the host.
+     */
+    void sendClipboardToHost();
+
+    /**
+     * @brief Fetch the host clipboard contents into the local clipboard.
+     */
+    void receiveClipboardFromHost();
 
 signals:
     void stageStarting(QString stage);
@@ -261,6 +272,7 @@ private:
     QQuickWindow* m_QtWindow;
     bool m_UnexpectedTermination;
     SdlInputHandler* m_InputHandler;
+    ClipboardSync* m_ClipboardSync;
     int m_MouseEmulationRefCount;
     int m_FlushingWindowEventsRef;
     QStringList m_LaunchWarnings;

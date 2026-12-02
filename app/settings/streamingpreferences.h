@@ -118,6 +118,15 @@ public:
     };
     Q_ENUM(CaptureSysKeysMode);
 
+    enum ClipboardSyncMode
+    {
+        CSM_OFF,
+        CSM_SEND,       ///< Send the local clipboard to the host
+        CSM_RECEIVE,    ///< Receive the host clipboard
+        CSM_BOTH,       ///< Send and receive the clipboard
+    };
+    Q_ENUM(ClipboardSyncMode);
+
     Q_PROPERTY(int width MEMBER width NOTIFY displayModeChanged)
     Q_PROPERTY(int height MEMBER height NOTIFY displayModeChanged)
     Q_PROPERTY(int fps MEMBER fps NOTIFY displayModeChanged)
@@ -155,6 +164,7 @@ public:
     Q_PROPERTY(bool swapFaceButtons MEMBER swapFaceButtons NOTIFY swapFaceButtonsChanged)
     Q_PROPERTY(bool keepAwake MEMBER keepAwake NOTIFY keepAwakeChanged)
     Q_PROPERTY(CaptureSysKeysMode captureSysKeysMode MEMBER captureSysKeysMode NOTIFY captureSysKeysModeChanged)
+    Q_PROPERTY(ClipboardSyncMode clipboardSyncMode MEMBER clipboardSyncMode NOTIFY clipboardSyncModeChanged)
     Q_PROPERTY(Language language MEMBER language NOTIFY languageChanged);
 
     Q_INVOKABLE bool retranslate();
@@ -198,6 +208,7 @@ public:
     UIDisplayMode uiDisplayMode;
     Language language;
     CaptureSysKeysMode captureSysKeysMode;
+    ClipboardSyncMode clipboardSyncMode;
     RendererSelection rendererSelection;
 
 signals:
@@ -234,6 +245,7 @@ signals:
     void reverseScrollDirectionChanged();
     void swapFaceButtonsChanged();
     void captureSysKeysModeChanged();
+    void clipboardSyncModeChanged();
     void keepAwakeChanged();
     void languageChanged();
     void rendererSelectionChanged();

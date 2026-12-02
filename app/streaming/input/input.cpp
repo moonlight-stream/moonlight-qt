@@ -133,6 +133,20 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].scanCode = SDL_SCANCODE_K;
     m_SpecialKeyCombos[KeyComboToggleKeyboardGrab].enabled = WMUtils::isRunningDesktopEnvironment();
 
+    m_SpecialKeyCombos[KeyComboSendClipboard].keyCombo = KeyComboSendClipboard;
+    m_SpecialKeyCombos[KeyComboSendClipboard].keyCode = SDLK_b;
+    m_SpecialKeyCombos[KeyComboSendClipboard].scanCode = SDL_SCANCODE_B;
+    m_SpecialKeyCombos[KeyComboSendClipboard].enabled =
+        prefs.clipboardSyncMode == StreamingPreferences::CSM_SEND ||
+        prefs.clipboardSyncMode == StreamingPreferences::CSM_BOTH;
+
+    m_SpecialKeyCombos[KeyComboReceiveClipboard].keyCombo = KeyComboReceiveClipboard;
+    m_SpecialKeyCombos[KeyComboReceiveClipboard].keyCode = SDLK_g;
+    m_SpecialKeyCombos[KeyComboReceiveClipboard].scanCode = SDL_SCANCODE_G;
+    m_SpecialKeyCombos[KeyComboReceiveClipboard].enabled =
+        prefs.clipboardSyncMode == StreamingPreferences::CSM_RECEIVE ||
+        prefs.clipboardSyncMode == StreamingPreferences::CSM_BOTH;
+
     m_OldIgnoreDevices = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
 
