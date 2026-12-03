@@ -580,3 +580,8 @@ macx {
 
 VERSION = "$$cat(version.txt)"
 DEFINES += VERSION_STR=\\\"$$cat(version.txt)\\\"
+
+CI_VERSION = $$(CI_VERSION)
+!isEmpty(CI_VERSION) {
+    DEFINES += BUILD_COMMIT=\\\"$$CI_VERSION\\\"
+}
