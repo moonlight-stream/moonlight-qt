@@ -1,4 +1,5 @@
 #include "nvpairingmanager.h"
+#include "opensslutils.h"
 #include "utils.h"
 
 #include <QCryptographicHash>
@@ -38,7 +39,7 @@ NvPairingManager::NvPairingManager(NvComputer* computer) :
     m_Http(computer)
 {
     QByteArray cert = IdentityManager::get()->getCertificate();
-    BIO *bio = BIO_new_mem_buf(cert.data(), -1);
+    BIO* bio = OpenSSLUtils::createBioFromByteArray(cert);
     THROW_BAD_ALLOC_IF_NULL(bio);
 
     m_Cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
@@ -49,7 +50,7 @@ NvPairingManager::NvPairingManager(NvComputer* computer) :
     }
 
     QByteArray pk = IdentityManager::get()->getPrivateKey();
-    bio = BIO_new_mem_buf(pk.data(), -1);
+    bio = OpenSSLUtils::createBioFromByteArray(pk);
     THROW_BAD_ALLOC_IF_NULL(bio);
 
     m_PrivateKey = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
@@ -160,11 +161,7 @@ NvPairingManager::getSignatureFromCert(X509* cert)
 QByteArray
 NvPairingManager::getSignatureFromPemCert(const QByteArray& certificate)
 {
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    BIO* bio = BIO_new_mem_buf(const_cast<char*>(certificate.data()), -1);
-#else
-    BIO* bio = BIO_new_mem_buf(certificate.data(), -1);
-#endif
+    BIO* bio = OpenSSLUtils::createBioFromByteArray(certificate);
     THROW_BAD_ALLOC_IF_NULL(bio);
 
     X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);
@@ -182,11 +179,7 @@ NvPairingManager::getSignatureFromPemCert(const QByteArray& certificate)
 bool
 NvPairingManager::verifySignature(const QByteArray& data, const QByteArray& signature, const QByteArray& serverCertificate)
 {
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    BIO* bio = BIO_new_mem_buf(const_cast<char*>(serverCertificate.data()), -1);
-#else
-    BIO* bio = BIO_new_mem_buf(serverCertificate.data(), -1);
-#endif
+    BIO* bio = OpenSSLUtils::createBioFromByteArray(serverCertificate);
     THROW_BAD_ALLOC_IF_NULL(bio);
 
     X509* cert = PEM_read_bio_X509(bio, nullptr, nullptr, nullptr);

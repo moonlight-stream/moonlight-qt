@@ -1,4 +1,5 @@
 #include "identitymanager.h"
+#include "opensslutils.h"
 #include "utils.h"
 
 #include <QDebug>
@@ -166,11 +167,7 @@ QSslKey
 IdentityManager::getSslKey()
 {
     if (m_CachedSslKey.isNull()) {
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-        BIO* bio = BIO_new_mem_buf(const_cast<char*>(m_CachedPrivateKey.constData()), -1);
-#else
-        BIO* bio = BIO_new_mem_buf(m_CachedPrivateKey.constData(), -1);
-#endif
+        BIO* bio = OpenSSLUtils::createBioFromByteArray(m_CachedPrivateKey);
         THROW_BAD_ALLOC_IF_NULL(bio);
 
         EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
