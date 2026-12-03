@@ -31,8 +31,9 @@
 
 #include <openssl/rand.h>
 
-#include <QtEndian>
 #include <QCoreApplication>
+#include <QRunnable>
+#include <QThread>
 #include <QThreadPool>
 #include <QSvgRenderer>
 #include <QPainter>
@@ -40,6 +41,11 @@
 #include <QGuiApplication>
 #include <QCursor>
 #include <QScreen>
+
+#include <math.h>
+#include <stdarg.h>
+#include <string.h>
+#include <utility>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QQuickOpenGLUtils>
@@ -661,7 +667,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_StreamConfig.height = m_Preferences->height;
 
     int x, y, width, height;
-    getWindowDimensions(x, y, width, height);
+    getWindowDimensions(m_StreamConfig.width, m_StreamConfig.height, false, x, y, width, height);
 
     // Create a hidden window to use for decoder initialization tests
     SDL_Window* testWindow = StreamUtils::createTestWindow();
@@ -1308,14 +1314,19 @@ private:
 
         // Exit the entire program if requested
         if (m_Session->m_ShouldExit) {
-            QCoreApplication::instance()->quit();
+            if (QCoreApplication* app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, []() {
+                    QCoreApplication::quit();
+                }, Qt::QueuedConnection);
+            }
         }
     }
 
     Session* m_Session;
 };
 
-void Session::getWindowDimensions(int& x, int& y,
+void Session::getWindowDimensions(int desiredWidth, int desiredHeight, bool onlyPixelPerfect,
+                                  int& x, int& y,
                                   int& width, int& height)
 {
     int displayIndex = 0;
@@ -1372,21 +1383,35 @@ void Session::getWindowDimensions(int& x, int& y,
         SDL_zero(usableBounds);
     }
 
+    QString videoDriver(SDL_GetCurrentVideoDriver());
+    if (videoDriver != "cocoa" && videoDriver != "wayland") {
+        // The window size is in physical pixels, so we must adjust for DPI scaling ourselves
+        float ddpi;
+        if (SDL_GetDisplayDPI(displayIndex, &ddpi, nullptr, nullptr) == 0) {
+            // Don't allow scaling below 50% to avoid bogus DPI EDID data
+            float scale = SDL_max(ddpi, 0.48f) / 96.0f;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "DPI scaling factor: %.02f", scale);
+
+            desiredWidth = (int)SDL_roundf(desiredWidth * scale) & ~0x1;    // even width
+            desiredHeight = (int)SDL_roundf(desiredHeight * scale) & ~0x1;  // even height
+        }
+    }
+
     // Use the usable display bounds if they are valid
     if (usableBounds.w != 0 &&
             WMUtils::hasDisplayUsableBounds() &&
-            m_StreamConfig.width <= usableBounds.w &&
-            m_StreamConfig.height <= usableBounds.h) {
+            desiredWidth <= ((int)(usableBounds.w * 0.95f)) &&
+            desiredHeight <= ((int)(usableBounds.h * 0.95f))) {
         // We fit pixel-perfect in the usable area, so don't scale at all
-        width = m_StreamConfig.width;
-        height = m_StreamConfig.height;
+        width = desiredWidth;
+        height = desiredHeight;
     }
-    else if (usableBounds.w != 0 || SDL_GetDisplayBounds(displayIndex, &usableBounds) == 0) {
+    else if (!onlyPixelPerfect && (usableBounds.w != 0 || SDL_GetDisplayBounds(displayIndex, &usableBounds) == 0)) {
         // Otherwise, use 80% of usable bounds and preserve aspect ratio
         SDL_Rect src, dst;
         src.x = src.y = dst.x = dst.y = 0;
-        src.w = m_StreamConfig.width;
-        src.h = m_StreamConfig.height;
+        src.w = desiredWidth;
+        src.h = desiredHeight;
 
         dst.w = ((int)(usableBounds.w * 0.80f)) & ~0x1;  // even width
         dst.h = ((int)(usableBounds.h * 0.80f)) & ~0x1;  // even height
@@ -1394,19 +1419,19 @@ void Session::getWindowDimensions(int& x, int& y,
         StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
 
         // Only scale the size down, never up
-        if (m_StreamConfig.width >= dst.w || m_StreamConfig.height >= dst.h) {
+        if (desiredWidth >= dst.w || desiredHeight >= dst.h) {
             width = dst.w;
             height = dst.h;
         }
         else {
-            width = m_StreamConfig.width;
-            height = m_StreamConfig.height;
+            width = desiredWidth;
+            height = desiredHeight;
         }
     }
     else {
         // Oh well, hope for the best
-        width = m_StreamConfig.width;
-        height = m_StreamConfig.height;
+        width = desiredWidth;
+        height = desiredHeight;
     }
 
     x = y = SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex);
@@ -1533,6 +1558,12 @@ void Session::toggleFullscreen()
     delete m_VideoDecoder;
     m_VideoDecoder = nullptr;
     SDL_UnlockMutex(m_DecoderLock);
+
+    // Fake that the renderer died to ensure it's re-created even if the window
+    // size doesn't change when entering or leaving full-screen mode.
+    SDL_Event event;
+    event.type = SDL_RENDER_DEVICE_RESET;
+    SDL_PushEvent(&event);
 #endif
 
     // Actually enter/leave fullscreen
@@ -1544,7 +1575,7 @@ void Session::toggleFullscreen()
     // around the issue by manually resetting the position and size here.
     if (!fullScreen && m_FullScreenFlag == SDL_WINDOW_FULLSCREEN) {
         int x, y, width, height;
-        getWindowDimensions(x, y, width, height);
+        getWindowDimensions(m_StreamConfig.width, m_StreamConfig.height, false, x, y, width, height);
         SDL_SetWindowSize(m_Window, width, height);
         SDL_SetWindowPosition(m_Window, x, y);
     }
@@ -1809,7 +1840,8 @@ void Session::exec()
     QCoreApplication::sendPostedEvents();
 
     int x, y, width, height;
-    getWindowDimensions(x, y, width, height);
+    getWindowDimensions(m_StreamConfig.width, m_StreamConfig.height, false, x, y, width, height);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Initial window dimensions: %dx%d", width, height);
 
 #ifdef STEAM_LINK
     // We need a little delay before creating the window or we will trigger some kind

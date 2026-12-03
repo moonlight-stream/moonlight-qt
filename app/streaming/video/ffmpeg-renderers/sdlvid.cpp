@@ -7,6 +7,11 @@
 
 #include <SDL_syswm.h>
 
+#include <QString>
+
+#include <algorithm>
+#include <string.h>
+
 extern "C" {
 #include <libavutil/pixdesc.h>
 #include <libavutil/opt.h>

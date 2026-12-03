@@ -4,6 +4,8 @@
 #include "SDL_compat.h"
 #include "settings/streamingpreferences.h"
 
+#include <QSize>
+
 #define SDL_CODE_FRAME_READY 0
 
 #define MAX_SLICES 4

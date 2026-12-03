@@ -7,6 +7,12 @@
 #include "streaming/video/decoder.h"
 #include "streaming/video/overlaymanager.h"
 
+#ifdef HAVE_EGL
+#include <QString>
+#include <QStringList>
+#include <unistd.h>
+#endif
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixdesc.h>

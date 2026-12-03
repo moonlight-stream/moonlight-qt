@@ -2,6 +2,8 @@
 
 #include <SDL_opengl.h>
 
+#include <string.h>
+
 CUDARenderer::CUDARenderer()
     : IFFmpegRenderer(RendererType::CUDA),
       m_HwContext(nullptr)

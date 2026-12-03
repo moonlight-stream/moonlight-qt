@@ -2,7 +2,6 @@
 
 #include "backend/computermanager.h"
 #include "backend/computerseeker.h"
-#include <QCoreApplication>
 #include <QTimer>
 
 #define COMPUTER_SEEK_TIMEOUT 10000

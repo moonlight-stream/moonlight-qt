@@ -6,6 +6,9 @@
 
 #include <QCoreApplication>
 
+#include <exception>
+#include <stdio.h>
+
 #define COMPUTER_SEEK_TIMEOUT 30000
 
 namespace CliListApps

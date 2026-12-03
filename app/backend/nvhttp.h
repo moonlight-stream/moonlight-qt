@@ -9,6 +9,10 @@
 #include <QUrl>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
+#include <QImage>
+#include <QVector>
+
+#include <exception>
 
 class NvComputer;
 

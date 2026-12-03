@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QRect>
+#include <QThread>
 
 #include "SDL_compat.h"
 
