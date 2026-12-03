@@ -18,6 +18,20 @@
 #include <openssl/x509.h>
 #include <openssl/evp.h>
 
+#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
+#define EVP_MD_CTX_new() EVP_MD_CTX_create()
+#define EVP_MD_CTX_free(ctx) EVP_MD_CTX_destroy((ctx))
+#endif
+
+#if (OPENSSL_VERSION_NUMBER < 0x10101000L)
+#define EVP_DigestVerify(ctx, sigret, siglen, tbs, tbslen) \
+    (EVP_DigestVerifyUpdate((ctx), (tbs), (tbslen)) > 0 ? \
+     EVP_DigestVerifyFinal((ctx), const_cast<unsigned char*>(static_cast<const unsigned char*>(sigret)), (siglen)) : -1)
+#define EVP_DigestSign(ctx, sigret, siglen, tbs, tbslen) \
+    (((sigret) == nullptr || EVP_DigestSignUpdate((ctx), (tbs), (tbslen)) > 0) ? \
+     EVP_DigestSignFinal((ctx), (sigret), (siglen)) : 0)
+#endif
+
 #define REQUEST_TIMEOUT_MS 5000
 
 NvPairingManager::NvPairingManager(NvComputer* computer) :
@@ -187,23 +201,20 @@ NvPairingManager::verifySignature(const QByteArray& data, const QByteArray& sign
         return false;
     }
 
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    EVP_MD_CTX* mdctx = EVP_MD_CTX_create();
-#else
     EVP_MD_CTX* mdctx = EVP_MD_CTX_new();
-#endif
     THROW_BAD_ALLOC_IF_NULL(mdctx);
 
-    EVP_DigestVerifyInit(mdctx, nullptr, EVP_sha256(), nullptr, pubKey);
-    EVP_DigestVerifyUpdate(mdctx, data.data(), data.length());
-    int result = EVP_DigestVerifyFinal(mdctx, reinterpret_cast<unsigned char*>(const_cast<char*>(signature.data())), signature.length());
+    int result = EVP_DigestVerifyInit(mdctx, nullptr, EVP_sha256(), nullptr, pubKey);
+    if (result > 0) {
+        result = EVP_DigestVerify(mdctx,
+                                  reinterpret_cast<const unsigned char*>(signature.data()),
+                                  signature.length(),
+                                  reinterpret_cast<const unsigned char*>(data.data()),
+                                  data.length());
+    }
 
     EVP_PKEY_free(pubKey);
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    EVP_MD_CTX_destroy(mdctx);
-#else
     EVP_MD_CTX_free(mdctx);
-#endif
     X509_free(cert);
 
     return result > 0;
@@ -212,27 +223,35 @@ NvPairingManager::verifySignature(const QByteArray& data, const QByteArray& sign
 QByteArray
 NvPairingManager::signMessage(const QByteArray& message)
 {
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    EVP_MD_CTX* ctx = EVP_MD_CTX_create();
-#else
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
-#endif
     THROW_BAD_ALLOC_IF_NULL(ctx);
 
-    EVP_DigestSignInit(ctx, NULL, EVP_sha256(), NULL, m_PrivateKey);
-    EVP_DigestSignUpdate(ctx, reinterpret_cast<unsigned char*>(const_cast<char*>(message.data())), message.length());
+    if (EVP_DigestSignInit(ctx, nullptr, EVP_sha256(), nullptr, m_PrivateKey) <= 0) {
+        EVP_MD_CTX_free(ctx);
+        return QByteArray();
+    }
 
     size_t signatureLength = 0;
-    EVP_DigestSignFinal(ctx, NULL, &signatureLength);
+    if (EVP_DigestSign(ctx,
+                       nullptr,
+                       &signatureLength,
+                       reinterpret_cast<const unsigned char*>(message.data()),
+                       message.length()) <= 0) {
+        EVP_MD_CTX_free(ctx);
+        return QByteArray();
+    }
 
     QByteArray signature((int)signatureLength, 0);
-    EVP_DigestSignFinal(ctx, reinterpret_cast<unsigned char*>(signature.data()), &signatureLength);
+    if (EVP_DigestSign(ctx,
+                       reinterpret_cast<unsigned char*>(signature.data()),
+                       &signatureLength,
+                       reinterpret_cast<const unsigned char*>(message.data()),
+                       message.length()) <= 0) {
+        EVP_MD_CTX_free(ctx);
+        return QByteArray();
+    }
 
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    EVP_MD_CTX_destroy(ctx);
-#else
     EVP_MD_CTX_free(ctx);
-#endif
 
     return signature;
 }
