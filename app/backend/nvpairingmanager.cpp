@@ -251,6 +251,7 @@ NvPairingManager::signMessage(const QByteArray& message)
         return QByteArray();
     }
 
+    signature.resize((int)signatureLength);
     EVP_MD_CTX_free(ctx);
 
     return signature;
