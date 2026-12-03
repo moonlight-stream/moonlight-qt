@@ -10,6 +10,7 @@
 #include "decoder.h"
 #include "ffmpeg-renderers/renderer.h"
 #include "ffmpeg-renderers/pacer/pacer.h"
+#include "streaming/video/videoenhancement.h"
 
 extern "C" {
 #include <libavcodec/avcodec.h>
@@ -33,6 +34,8 @@ public:
     virtual bool notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO info) override;
 
     virtual IFFmpegRenderer* getBackendRenderer();
+
+    const VIDEO_STATS& getGlobalVideoStats() const;
 
 private:
     enum class TestMode {
@@ -134,6 +137,7 @@ private:
     TestMode m_CurrentTestMode;
     SDL_Thread* m_DecoderThread;
     SDL_atomic_t m_DecoderThreadShouldQuit;
+    VideoEnhancement* m_VideoEnhancement;
 
     // Data buffers in the queued DU are not valid
     QQueue<DECODE_UNIT> m_FrameInfoQueue;
