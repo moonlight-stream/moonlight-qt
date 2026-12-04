@@ -6,6 +6,7 @@
 #include "utils.h"
 
 #include <QtMath>
+#include <QRegularExpression>
 
 #include <algorithm>
 #include <stdlib.h>
@@ -1023,7 +1024,21 @@ QString SdlInputHandler::getUnmappedGamepads()
                         ret += ", ";
                     }
 
-                    ret += name;
+                    // Sanitize controller name to prevent Qt text rendering crashes
+                    QString safeName = name ? QString::fromUtf8(name) : QString("<UNKNOWN>");
+                    // Remove any null bytes or control characters that could cause issues
+                    safeName.replace(QChar('\0'), "");
+                    safeName.remove(QRegularExpression("[\\x00-\\x1F\\x7F]"));
+                    // Limit length to prevent excessive memory usage
+                    if (safeName.length() > 128) {
+                        safeName = safeName.left(125) + "...";
+                    }
+                    // Fallback if sanitization resulted in empty string
+                    if (safeName.isEmpty()) {
+                        safeName = "<INVALID_NAME>";
+                    }
+
+                    ret += safeName;
                 }
 
                 SDL_JoystickClose(joy);
