@@ -1462,6 +1462,66 @@ Flickable {
                         StreamingPreferences.reverseScrollDirection = checked
                     }
                 }
+
+                Label {
+                    width: parent.width
+                    id: clipboardSyncTitle
+                    text: qsTr("Clipboard sync")
+                    font.pointSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                AutoResizingComboBox {
+                    // ignore setting the index at first, and actually set it when the component is loaded
+                    Component.onCompleted: {
+                        var saved_clipboardsync = StreamingPreferences.clipboardSyncMode
+                        currentIndex = 0
+                        for (var i = 0; i < clipboardSyncModeListModel.count; i++) {
+                            var el_clipboardsync = clipboardSyncModeListModel.get(i).val;
+                            if (saved_clipboardsync === el_clipboardsync) {
+                                currentIndex = i
+                                break
+                            }
+                        }
+
+                        activated(currentIndex)
+                    }
+
+                    id: clipboardSyncComboBox
+                    textRole: "text"
+                    model: ListModel {
+                        id: clipboardSyncModeListModel
+                        ListElement {
+                            text: qsTr("Off")
+                            val: StreamingPreferences.CSM_OFF
+                        }
+                        ListElement {
+                            text: qsTr("Send to host")
+                            val: StreamingPreferences.CSM_SEND
+                        }
+                        ListElement {
+                            text: qsTr("Receive from host")
+                            val: StreamingPreferences.CSM_RECEIVE
+                        }
+                        ListElement {
+                            text: qsTr("Send and receive")
+                            val: StreamingPreferences.CSM_BOTH
+                        }
+                    }
+
+                    // ::onActivated must be used, as it only listens for when the index is changed by a human
+                    onActivated: {
+                        StreamingPreferences.clipboardSyncMode = clipboardSyncModeListModel.get(currentIndex).val
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 10000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Keeps the clipboard of this computer and the clipboard of the host in sync, so that you can copy text on one side and paste it on the other.") + "\n\n" +
+                                  qsTr("The clipboard is sent to the host when the stream window gains focus, and the host clipboard is fetched when it loses focus.") + "\n\n" +
+                                  qsTr("You can also sync the clipboard manually using Ctrl+Alt+Shift+B to send it to the host and Ctrl+Alt+Shift+G to receive it from the host.") + "\n\n" +
+                                  qsTr("NOTE: The host must allow clipboard access for this client, and only text is transferred.")
+                }
             }
         }
 
