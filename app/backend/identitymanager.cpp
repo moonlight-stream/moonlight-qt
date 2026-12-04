@@ -28,12 +28,64 @@ IdentityManager::get()
     return s_Im;
 }
 
+static EVP_PKEY* generatePrivateKey()
+{
+    QByteArray keyAlgo = qgetenv("CLIENT_KEY_ALGORITHM").trimmed();
+    QByteArray keyParam = qgetenv("CLIENT_KEY_PARAMETER").trimmed();
+
+    if (!keyAlgo.isEmpty()) {
+        EVP_PKEY* pk = nullptr;
+        if (keyAlgo.compare("RSA", Qt::CaseInsensitive) == 0) {
+            bool ok = false;
+            int bits = keyParam.isEmpty() ? 2048 : keyParam.toInt(&ok);
+            if (!keyParam.isEmpty() && (!ok || bits <= 0)) {
+                qWarning() << "Invalid CLIENT_KEY_PARAMETER for RSA:" << keyParam;
+            }
+            else {
+                qInfo() << "Generating custom client key: RSA" << bits;
+                pk = EVP_RSA_gen(bits);
+            }
+        }
+#if (OPENSSL_VERSION_NUMBER >= 0x30000000L)
+        else if (keyAlgo.compare("EC", Qt::CaseInsensitive) == 0 ||
+                 keyAlgo.compare("ECDSA", Qt::CaseInsensitive) == 0) {
+            QByteArray curve = keyParam.isEmpty() ? QByteArray("P-256") : keyParam;
+            qInfo() << "Generating custom client key: EC" << curve;
+            pk = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", curve.constData());
+        }
+        else {
+            if (!keyParam.isEmpty()) {
+                qWarning() << "Ignoring CLIENT_KEY_PARAMETER for algorithm" << keyAlgo << ":" << keyParam;
+            }
+            qInfo() << "Generating custom client key:" << keyAlgo;
+            pk = EVP_PKEY_Q_keygen(nullptr, nullptr, keyAlgo.constData());
+        }
+#else
+        else {
+            qWarning() << "Custom client key algorithm" << keyAlgo << "requires OpenSSL 3.0+";
+        }
+#endif
+
+        if (pk != nullptr) {
+            return pk;
+        }
+
+        qWarning() << "Failed to generate custom client key for algorithm" << keyAlgo
+                   << "with parameter" << keyParam << "- falling back to default RSA-2048";
+    }
+    else if (!keyParam.isEmpty()) {
+        qWarning() << "Ignoring CLIENT_KEY_PARAMETER without CLIENT_KEY_ALGORITHM:" << keyParam;
+    }
+
+    return EVP_RSA_gen(2048);
+}
+
 void IdentityManager::createCredentials(QSettings& settings)
 {
     X509* cert = X509_new();
     THROW_BAD_ALLOC_IF_NULL(cert);
 
-    EVP_PKEY* pk = EVP_RSA_gen(2048);
+    EVP_PKEY* pk = generatePrivateKey();
     THROW_BAD_ALLOC_IF_NULL(pk);
 
     X509_set_version(cert, 2);
