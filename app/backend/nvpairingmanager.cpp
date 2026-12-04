@@ -19,20 +19,6 @@
 #include <openssl/x509.h>
 #include <openssl/evp.h>
 
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-#define EVP_MD_CTX_new() EVP_MD_CTX_create()
-#define EVP_MD_CTX_free(ctx) EVP_MD_CTX_destroy((ctx))
-#endif
-
-#if (OPENSSL_VERSION_NUMBER < 0x10101000L)
-#define EVP_DigestVerify(ctx, sigret, siglen, tbs, tbslen) \
-    (EVP_DigestVerifyUpdate((ctx), (tbs), (tbslen)) > 0 ? \
-     EVP_DigestVerifyFinal((ctx), const_cast<unsigned char*>(static_cast<const unsigned char*>(sigret)), (siglen)) : -1)
-#define EVP_DigestSign(ctx, sigret, siglen, tbs, tbslen) \
-    (((sigret) == nullptr || EVP_DigestSignUpdate((ctx), (tbs), (tbslen)) > 0) ? \
-     EVP_DigestSignFinal((ctx), (sigret), (siglen)) : 0)
-#endif
-
 #define REQUEST_TIMEOUT_MS 5000
 
 NvPairingManager::NvPairingManager(NvComputer* computer) :
@@ -134,27 +120,12 @@ NvPairingManager::decrypt(const QByteArray& ciphertext, const QByteArray& key)
 QByteArray
 NvPairingManager::getSignatureFromCert(X509* cert)
 {
-#if (OPENSSL_VERSION_NUMBER < 0x10002000L)
-    ASN1_BIT_STRING *asnSignature = cert->signature;
-#elif (OPENSSL_VERSION_NUMBER < 0x10100000L)
-    ASN1_BIT_STRING *asnSignature;
-    X509_get0_signature(&asnSignature, NULL, cert);
-#else
-    const ASN1_BIT_STRING *asnSignature;
-    X509_get0_signature(&asnSignature, NULL, cert);
-#endif
+    const ASN1_BIT_STRING* asnSignature;
+    X509_get0_signature(&asnSignature, nullptr, cert);
 
     return QByteArray(
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-        reinterpret_cast<const char*>(ASN1_STRING_data(asnSignature)),
-#else
         reinterpret_cast<const char*>(ASN1_STRING_get0_data(asnSignature)),
-#endif
-#if (OPENSSL_VERSION_NUMBER < 0x40100000L)
-        ASN1_STRING_length(asnSignature)
-#else
         ASN1_STRING_get_length(asnSignature)
-#endif
     );
 }
 
