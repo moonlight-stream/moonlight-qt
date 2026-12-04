@@ -52,7 +52,9 @@ void IdentityManager::createCredentials(QSettings& settings)
     X509_set_issuer_name(cert, name);
     X509_NAME_free(name);
 
-    X509_sign(cert, pk, EVP_sha256());
+    if (X509_sign(cert, pk, OpenSSLUtils::getDigestForKey(pk)) <= 0) {
+        qFatal("Failed to sign newly generated certificate");
+    }
 
     BIO* biokey = BIO_new(BIO_s_mem());
     THROW_BAD_ALLOC_IF_NULL(biokey);

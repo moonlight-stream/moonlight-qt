@@ -4,8 +4,10 @@
 
 #include <QCryptographicHash>
 #include <QDebug>
+#include <QVector>
 
 #include <stdexcept>
+#include <utility>
 
 #ifdef Q_OS_WIN32
 #include <malloc.h>
@@ -147,9 +149,34 @@ NvPairingManager::getSignatureFromPemCert(const QByteArray& certificate)
     return signature;
 }
 
+static bool verifySignatureWithDigest(EVP_PKEY* pubKey,
+                                      const EVP_MD* md,
+                                      const QByteArray& data,
+                                      const QByteArray& signature)
+{
+    EVP_MD_CTX* mdctx = EVP_MD_CTX_new();
+    THROW_BAD_ALLOC_IF_NULL(mdctx);
+
+    int result = EVP_DigestVerifyInit(mdctx, nullptr, md, nullptr, pubKey);
+    if (result > 0) {
+        result = EVP_DigestVerify(mdctx,
+                                  reinterpret_cast<const unsigned char*>(signature.data()),
+                                  signature.length(),
+                                  reinterpret_cast<const unsigned char*>(data.data()),
+                                  data.length());
+    }
+
+    EVP_MD_CTX_free(mdctx);
+    return result > 0;
+}
+
 bool
 NvPairingManager::verifySignature(const QByteArray& data, const QByteArray& signature, const QByteArray& serverCertificate)
 {
+    if (signature.isEmpty()) {
+        return false;
+    }
+
     BIO* bio = OpenSSLUtils::createBioFromByteArray(serverCertificate);
     THROW_BAD_ALLOC_IF_NULL(bio);
 
@@ -165,23 +192,33 @@ NvPairingManager::verifySignature(const QByteArray& data, const QByteArray& sign
         return false;
     }
 
-    EVP_MD_CTX* mdctx = EVP_MD_CTX_new();
-    THROW_BAD_ALLOC_IF_NULL(mdctx);
+    bool verified = false;
+    const EVP_MD* defaultMd = OpenSSLUtils::getDigestForKey(pubKey);
+    if (defaultMd == nullptr) {
+        verified = verifySignatureWithDigest(pubKey, nullptr, data, signature);
+    }
+    else {
+        QVector<const EVP_MD*> candidates = { defaultMd };
 
-    int result = EVP_DigestVerifyInit(mdctx, nullptr, EVP_sha256(), nullptr, pubKey);
-    if (result > 0) {
-        result = EVP_DigestVerify(mdctx,
-                                  reinterpret_cast<const unsigned char*>(signature.data()),
-                                  signature.length(),
-                                  reinterpret_cast<const unsigned char*>(data.data()),
-                                  data.length());
+        const EVP_MD* fallbackMds[] = { EVP_sha256(), EVP_sha384(), EVP_sha512() };
+        for (const EVP_MD* fallbackMd : fallbackMds) {
+            if (!candidates.contains(fallbackMd)) {
+                candidates.append(fallbackMd);
+            }
+        }
+
+        for (const EVP_MD* candidateMd : std::as_const(candidates)) {
+            if (verifySignatureWithDigest(pubKey, candidateMd, data, signature)) {
+                verified = true;
+                break;
+            }
+        }
     }
 
     EVP_PKEY_free(pubKey);
-    EVP_MD_CTX_free(mdctx);
     X509_free(cert);
 
-    return result > 0;
+    return verified;
 }
 
 QByteArray
@@ -190,7 +227,7 @@ NvPairingManager::signMessage(const QByteArray& message)
     EVP_MD_CTX* ctx = EVP_MD_CTX_new();
     THROW_BAD_ALLOC_IF_NULL(ctx);
 
-    if (EVP_DigestSignInit(ctx, nullptr, EVP_sha256(), nullptr, m_PrivateKey) <= 0) {
+    if (EVP_DigestSignInit(ctx, nullptr, OpenSSLUtils::getDigestForKey(m_PrivateKey), nullptr, m_PrivateKey) <= 0) {
         EVP_MD_CTX_free(ctx);
         return QByteArray();
     }
@@ -362,9 +399,16 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
         return PairState::PIN_WRONG;
     }
 
+    QByteArray clientSignature = signMessage(clientSecretData);
+    if (clientSignature.isEmpty()) {
+        qCritical() << "Failed to sign client pairing secret";
+        m_Http.openConnectionToString(m_Http.m_BaseUrlHttp, "unpair", nullptr, REQUEST_TIMEOUT_MS);
+        return PairState::FAILED;
+    }
+
     QByteArray clientPairingSecret;
     clientPairingSecret.append(clientSecretData);
-    clientPairingSecret.append(signMessage(clientSecretData));
+    clientPairingSecret.append(clientSignature);
 
     QString secretRespXml = m_Http.openConnectionToString(m_Http.m_BaseUrlHttp,
                                                           "pair",
