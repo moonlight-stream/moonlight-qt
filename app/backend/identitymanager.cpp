@@ -3,6 +3,7 @@
 #include "utils.h"
 
 #include <QDebug>
+#include <QSslSocket>
 
 #include <openssl/pem.h>
 #include <openssl/rsa.h>
@@ -147,7 +148,33 @@ QSslKey
 IdentityManager::getSslKey()
 {
     if (m_CachedSslKey.isNull()) {
-        m_CachedSslKey = QSslKey(m_CachedPrivateKey, getSslCertificate().publicKey().algorithm());
+        QSslCertificate cert = getSslCertificate();
+        if (cert.isNull() || m_CachedPrivateKey.isEmpty()) {
+            return m_CachedSslKey;
+        }
+
+        // We can pass the private key directly to QSslKey if it's not opaque.
+        //
+        // If it's opaque (an algorithm unknown to Qt), we read it using OpenSSL
+        // and pass the resulting EVP_PKEY directly to the QSslKey constructor,
+        // which also takes ownership of it.
+        QSsl::KeyAlgorithm keyAlg = cert.publicKey().algorithm();
+        if (keyAlg != QSsl::Opaque) {
+            m_CachedSslKey = QSslKey(m_CachedPrivateKey, keyAlg);
+        }
+        else if (static_cast<unsigned long>(QSslSocket::sslLibraryVersionNumber()) == OpenSSL_version_num()) {
+            BIO* bio = OpenSSLUtils::createBioFromByteArray(m_CachedPrivateKey);
+            THROW_BAD_ALLOC_IF_NULL(bio);
+
+            EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
+            BIO_free(bio);
+            if (pk != nullptr) {
+                m_CachedSslKey = QSslKey(reinterpret_cast<Qt::HANDLE>(pk), QSsl::PrivateKey);
+            }
+        }
+        else {
+            qWarning() << "Key cannot be imported due to mismatch with Qt OpenSSL version!";
+        }
     }
     return m_CachedSslKey;
 }
