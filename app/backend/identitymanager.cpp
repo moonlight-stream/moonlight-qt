@@ -37,7 +37,7 @@ static EVP_PKEY* generatePrivateKey()
         EVP_PKEY* pk = nullptr;
         if (keyAlgo.compare("RSA", Qt::CaseInsensitive) == 0) {
             bool ok = false;
-            int bits = keyParam.isEmpty() ? 2048 : keyParam.toInt(&ok);
+            int bits = keyParam.isEmpty() ? 4096 : keyParam.toInt(&ok);
             if (!keyParam.isEmpty() && (!ok || bits <= 0)) {
                 qWarning() << "Invalid CLIENT_KEY_PARAMETER for RSA:" << keyParam;
             }
@@ -71,13 +71,13 @@ static EVP_PKEY* generatePrivateKey()
         }
 
         qWarning() << "Failed to generate custom client key for algorithm" << keyAlgo
-                   << "with parameter" << keyParam << "- falling back to default RSA-2048";
+                   << "with parameter" << keyParam << "- falling back to default RSA-4096";
     }
     else if (!keyParam.isEmpty()) {
         qWarning() << "Ignoring CLIENT_KEY_PARAMETER without CLIENT_KEY_ALGORITHM:" << keyParam;
     }
 
-    return EVP_RSA_gen(2048);
+    return EVP_RSA_gen(4096);
 }
 
 void IdentityManager::createCredentials(QSettings& settings)
