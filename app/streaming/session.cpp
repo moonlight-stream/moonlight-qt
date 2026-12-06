@@ -753,7 +753,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     case StreamingPreferences::VCC_AUTO:
     {
         // Codecs are checked in order of ascending decode complexity to ensure
-        // the the deprioritized list prefers lighter codecs for software decoding
+        // the deprioritized list prefers lighter codecs for software decoding
 
         // H.264 is already the lowest priority codec, so we don't need to do
         // any probing for deprioritization for it here.
@@ -2369,7 +2369,7 @@ DispatchDeferredCleanup:
     m_InputHandler->raiseAllKeys();
 
     // Destroy the input handler now. This must be destroyed
-    // before allowwing the UI to continue execution or it could
+    // before allowing the UI to continue execution or it could
     // interfere with SDLGamepadKeyNavigation.
     delete m_InputHandler;
     m_InputHandler = nullptr;

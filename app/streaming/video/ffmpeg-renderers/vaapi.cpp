@@ -883,7 +883,7 @@ VAAPIRenderer::renderFrame(AVFrame* frame)
                                            0);
             if (status == VA_STATUS_SUCCESS) {
                 // Take temporary ownership of the overlay to prevent notifyOverlayUpdated()
-                // from freeing them frum underneath us. We need to release the lock while
+                // from freeing them from underneath us. We need to release the lock while
                 // we render for performance reasons.
                 associatedOverlayImages[type] = m_OverlayImage[type];
                 associatedOverlaySubpictures[type] = m_OverlaySubpicture[type];
