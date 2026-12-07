@@ -582,6 +582,7 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_QtWindow(nullptr),
       m_UnexpectedTermination(true), // Failure prior to streaming is unexpected
       m_InputHandler(nullptr),
+      m_ClipboardSync(nullptr),
       m_MouseEmulationRefCount(0),
       m_FlushingWindowEventsRef(0),
       m_ShouldExit(false),
@@ -1777,6 +1778,20 @@ void Session::flushWindowEvents()
     SDL_PushEvent(&flushEvent);
 }
 
+void Session::sendClipboardToHost()
+{
+    if (m_ClipboardSync != nullptr) {
+        m_ClipboardSync->pushToHost();
+    }
+}
+
+void Session::receiveClipboardFromHost()
+{
+    if (m_ClipboardSync != nullptr) {
+        m_ClipboardSync->pullFromHost();
+    }
+}
+
 void Session::setShouldExit(bool quitHostApp)
 {
     // If the caller has explicitly asked us to quit the host app,
@@ -1801,6 +1816,10 @@ void Session::start()
     // Initialize the gamepad code with our preferences
     // NB: m_InputHandler must be initialize before starting the connection.
     m_InputHandler = new SdlInputHandler(*m_Preferences, m_StreamConfig.width, m_StreamConfig.height);
+
+    // Set up the clipboard synchronization with the host. The requests are
+    // performed on a worker thread, so the stream is never stalled by them.
+    m_ClipboardSync = new ClipboardSync(m_Computer, m_Preferences, this);
 
     // Kick off the async connection thread then return to the caller to pump the event loop
     auto thread = new AsyncConnectionStartThread(this);
@@ -1999,6 +2018,11 @@ void Session::exec()
     // Start rich presence to indicate we're in game
     RichPresenceManager presence(*m_Preferences, m_App.name);
 
+#if SDL_VERSION_ATLEAST(2, 0, 22)
+    // Watch the local clipboard so that changes can be sent to the host
+    SDL_EventState(SDL_CLIPBOARDUPDATE, SDL_ENABLE);
+#endif
+
     // Toggle the stats overlay if requested by the user
     m_OverlayManager.setOverlayState(Overlay::OverlayDebug, m_Preferences->showPerformanceOverlay);
 
@@ -2094,12 +2118,18 @@ void Session::exec()
                     m_AudioMuted = true;
                 }
                 m_InputHandler->notifyFocusLost();
+                // The user is leaving the stream, so grab whatever the host
+                // has on its clipboard to make it available locally.
+                receiveClipboardFromHost();
                 break;
             case SDL_WINDOWEVENT_FOCUS_GAINED:
                 if (m_Preferences->muteOnFocusLoss) {
                     m_AudioMuted = false;
                 }
                 m_InputHandler->notifyFocusGained();
+                // The user is entering the stream, so make sure the host has
+                // the text that is on the local clipboard.
+                sendClipboardToHost();
                 break;
             case SDL_WINDOWEVENT_LEAVE:
                 m_InputHandler->notifyMouseLeave();
@@ -2295,6 +2325,12 @@ void Session::exec()
             presence.runCallbacks();
             m_InputHandler->handleKeyEvent(&event.key);
             break;
+#if SDL_VERSION_ATLEAST(2, 0, 22)
+        case SDL_CLIPBOARDUPDATE:
+            // The local clipboard changed, so the host should get the new text
+            sendClipboardToHost();
+            break;
+#endif
         case SDL_MOUSEBUTTONDOWN:
         case SDL_MOUSEBUTTONUP:
             presence.runCallbacks();
