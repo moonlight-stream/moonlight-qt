@@ -202,9 +202,6 @@ private:
     void clConnectionTerminated(int errorCode);
 
     static
-    void clLogMessage(const char* format, ...);
-
-    static
     void clRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor);
 
     static

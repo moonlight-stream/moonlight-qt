@@ -172,6 +172,18 @@ void logToLoggerStream(QString& message)
     }
 }
 
+void liLogMessage(const char* format, ...)
+{
+    va_list ap;
+
+    va_start(ap, format);
+    SDL_LogMessageV(SDL_LOG_CATEGORY_APPLICATION,
+                    SDL_LOG_PRIORITY_INFO,
+                    format,
+                    ap);
+    va_end(ap);
+}
+
 void sdlLogToDiskHandler(void*, int category, SDL_LogPriority priority, const char* message)
 {
     QString priorityTxt;
@@ -521,6 +533,7 @@ int main(int argc, char *argv[])
 #ifdef HAVE_FFMPEG
     av_log_set_callback(ffmpegLogToDiskHandler);
 #endif
+    LiSetLoggingCallback(liLogMessage);
 
 #ifdef Q_OS_WIN32
     // Create a crash dump when we crash on Windows
