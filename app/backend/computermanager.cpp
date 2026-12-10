@@ -11,7 +11,6 @@
 #include <QRunnable>
 #include <QSettings>
 #include <QCoreApplication>
-#include <QRandomGenerator>
 #include <QUrl>
 
 #include <algorithm>
@@ -1015,7 +1014,14 @@ void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvA
 
 QString ComputerManager::generatePinString()
 {
-    return QString::asprintf("%04u", QRandomGenerator::system()->bounded(10000));
+    char* pin = LiGeneratePairingPin();
+    if (pin == nullptr) {
+        return {};
+    }
+
+    QString pinStr = QString::fromUtf8(pin);
+    LiFreePairingPin(pin);
+    return pinStr;
 }
 
 #include "computermanager.moc"
