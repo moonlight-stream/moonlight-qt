@@ -30,21 +30,36 @@
 
 int read_nal_unit(h264_stream_t* h, uint8_t* buf, int size)
 {
+    if (h == NULL || h->nal == NULL || h->sps == NULL || buf == NULL || size <= 0)
+    {
+        return -1;
+    }
+
     nal_t* nal = h->nal;
 
     int nal_size = size;
     int rbsp_size = size;
     uint8_t* rbsp_buf = (uint8_t*)calloc(1, rbsp_size);
+    if (rbsp_buf == NULL)
+    {
+        return -1;
+    }
 
     int rc = nal_to_rbsp(buf, &nal_size, rbsp_buf, &rbsp_size);
     if (rc < 0) { free(rbsp_buf); return -1; }
 
     bs_t* b = bs_new(rbsp_buf, rbsp_size);
-    bs_skip_u(b, 1);
+    if (b == NULL)
+    {
+        free(rbsp_buf);
+        return -1;
+    }
+
+    int forbidden_zero_bit = bs_read_u(b, 1);
     nal->nal_ref_idc = bs_read_u(b, 2);
     nal->nal_unit_type = bs_read_u(b, 5);
 
-    if (nal->nal_unit_type == NAL_UNIT_TYPE_SPS)
+    if (forbidden_zero_bit == 0 && nal->nal_unit_type == NAL_UNIT_TYPE_SPS)
     {
         read_seq_parameter_set_rbsp(h->sps, b);
         read_rbsp_trailing_bits(b);
@@ -68,6 +83,11 @@ void read_seq_parameter_set_rbsp(sps_t* sps, bs_t* b)
 {
     int i;
 
+    if (sps == NULL || b == NULL)
+    {
+        return;
+    }
+
     memset(sps, 0, sizeof(sps_t));
     sps->chroma_format_idc = 1;
 
@@ -80,7 +100,7 @@ void read_seq_parameter_set_rbsp(sps_t* sps, bs_t* b)
     sps->constraint_set5_flag = bs_read_u1(b);
     bs_skip_u(b, 2);
     sps->level_idc = bs_read_u8(b);
-    sps->seq_parameter_set_id = bs_read_ue(b);
+    sps->seq_parameter_set_id = bs_read_ue_max(b, 31);
 
     if( sps->profile_idc == 100 || sps->profile_idc == 110 ||
         sps->profile_idc == 122 || sps->profile_idc == 244 ||
@@ -90,13 +110,13 @@ void read_seq_parameter_set_rbsp(sps_t* sps, bs_t* b)
         sps->profile_idc == 139 || sps->profile_idc == 134
        )
     {
-        sps->chroma_format_idc = bs_read_ue(b);
+        sps->chroma_format_idc = bs_read_ue_max(b, 3);
         if( sps->chroma_format_idc == 3 )
         {
             sps->residual_colour_transform_flag = bs_read_u1(b);
         }
-        sps->bit_depth_luma_minus8 = bs_read_ue(b);
-        sps->bit_depth_chroma_minus8 = bs_read_ue(b);
+        sps->bit_depth_luma_minus8 = bs_read_ue_max(b, 6);
+        sps->bit_depth_chroma_minus8 = bs_read_ue_max(b, 6);
         sps->qpprime_y_zero_transform_bypass_flag = bs_read_u1(b);
         sps->seq_scaling_matrix_present_flag = bs_read_u1(b);
         if( sps->seq_scaling_matrix_present_flag )
@@ -120,22 +140,18 @@ void read_seq_parameter_set_rbsp(sps_t* sps, bs_t* b)
             }
         }
     }
-    sps->log2_max_frame_num_minus4 = bs_read_ue(b);
-    sps->pic_order_cnt_type = bs_read_ue(b);
+    sps->log2_max_frame_num_minus4 = bs_read_ue_max(b, 12);
+    sps->pic_order_cnt_type = bs_read_ue_max(b, 2);
     if( sps->pic_order_cnt_type == 0 )
     {
-        sps->log2_max_pic_order_cnt_lsb_minus4 = bs_read_ue(b);
+        sps->log2_max_pic_order_cnt_lsb_minus4 = bs_read_ue_max(b, 12);
     }
     else if( sps->pic_order_cnt_type == 1 )
     {
         sps->delta_pic_order_always_zero_flag = bs_read_u1(b);
         sps->offset_for_non_ref_pic = bs_read_se(b);
         sps->offset_for_top_to_bottom_field = bs_read_se(b);
-        sps->num_ref_frames_in_pic_order_cnt_cycle = bs_read_ue(b);
-        if (sps->num_ref_frames_in_pic_order_cnt_cycle > 256)
-        {
-            sps->num_ref_frames_in_pic_order_cnt_cycle = 256;
-        }
+        sps->num_ref_frames_in_pic_order_cnt_cycle = bs_read_ue_max(b, 255);
         for( i = 0; i < sps->num_ref_frames_in_pic_order_cnt_cycle; i++ )
         {
             sps->offset_for_ref_frame[ i ] = bs_read_se(b);
@@ -171,11 +187,15 @@ void read_scaling_list(bs_t* b, int* scalingList, int sizeOfScalingList, int* us
     int lastScale = 8;
     int nextScale = 8;
     int delta_scale;
+    if (b == NULL || scalingList == NULL || useDefaultScalingMatrixFlag == NULL || sizeOfScalingList <= 0)
+    {
+        return;
+    }
     for( int j = 0; j < sizeOfScalingList; j++ )
     {
         if( nextScale != 0 )
         {
-            delta_scale = bs_read_se(b);
+            delta_scale = bs_read_se_range(b, -128, 127);
             nextScale = ( lastScale + delta_scale + 256 ) % 256;
             useDefaultScalingMatrixFlag[0] = ( j == 0 && nextScale == 0 );
         }
@@ -186,6 +206,10 @@ void read_scaling_list(bs_t* b, int* scalingList, int sizeOfScalingList, int* us
 
 void read_vui_parameters(sps_t* sps, bs_t* b)
 {
+    if (sps == NULL || b == NULL)
+    {
+        return;
+    }
     sps->vui.aspect_ratio_info_present_flag = bs_read_u1(b);
     if( sps->vui.aspect_ratio_info_present_flag )
     {
@@ -257,11 +281,11 @@ void read_vui_parameters(sps_t* sps, bs_t* b)
 
 void read_hrd_parameters(hrd_t* hrd, bs_t* b)
 {
-    hrd->cpb_cnt_minus1 = bs_read_ue(b);
-    if (hrd->cpb_cnt_minus1 > 31)
+    if (hrd == NULL || b == NULL)
     {
-        hrd->cpb_cnt_minus1 = 31;
+        return;
     }
+    hrd->cpb_cnt_minus1 = bs_read_ue_max(b, 31);
     hrd->bit_rate_scale = bs_read_u(b, 4);
     hrd->cpb_size_scale = bs_read_u(b, 4);
     for( int SchedSelIdx = 0; SchedSelIdx <= hrd->cpb_cnt_minus1; SchedSelIdx++ )
@@ -278,6 +302,10 @@ void read_hrd_parameters(hrd_t* hrd, bs_t* b)
 
 void read_rbsp_trailing_bits(bs_t* b)
 {
+    if (b == NULL)
+    {
+        return;
+    }
     bs_skip_u(b, 1);
 
     while( !bs_byte_aligned(b) )
@@ -288,13 +316,28 @@ void read_rbsp_trailing_bits(bs_t* b)
 
 int write_nal_unit(h264_stream_t* h, uint8_t* buf, int size)
 {
+    if (h == NULL || h->nal == NULL || h->sps == NULL || buf == NULL || size <= 0)
+    {
+        return -1;
+    }
+
     nal_t* nal = h->nal;
 
     int nal_size = size;
     int rbsp_size = size;
     uint8_t* rbsp_buf = (uint8_t*)calloc(1, rbsp_size);
+    if (rbsp_buf == NULL)
+    {
+        return -1;
+    }
 
     bs_t* b = bs_new(rbsp_buf, rbsp_size);
+    if (b == NULL)
+    {
+        free(rbsp_buf);
+        return -1;
+    }
+
     bs_write_u(b, 1, 0);
     bs_write_u(b, 2, nal->nal_ref_idc);
     bs_write_u(b, 5, nal->nal_unit_type);
@@ -326,6 +369,11 @@ int write_nal_unit(h264_stream_t* h, uint8_t* buf, int size)
 void write_seq_parameter_set_rbsp(sps_t* sps, bs_t* b)
 {
     int i;
+
+    if (sps == NULL || b == NULL)
+    {
+        return;
+    }
 
     bs_write_u8(b, sps->profile_idc);
     bs_write_u1(b, sps->constraint_set0_flag);
@@ -384,9 +432,10 @@ void write_seq_parameter_set_rbsp(sps_t* sps, bs_t* b)
     }
     else if( sps->pic_order_cnt_type == 1 )
     {
-        if (sps->num_ref_frames_in_pic_order_cnt_cycle > 256)
+        if (sps->num_ref_frames_in_pic_order_cnt_cycle < 0 || sps->num_ref_frames_in_pic_order_cnt_cycle > 255)
         {
-            sps->num_ref_frames_in_pic_order_cnt_cycle = 256;
+            b->overrun = 1;
+            return;
         }
 
         bs_write_u1(b, sps->delta_pic_order_always_zero_flag);
@@ -428,8 +477,17 @@ void write_scaling_list(bs_t* b, int* scalingList, int sizeOfScalingList, int* u
     int lastScale = 8;
     int nextScale = 8;
     int delta_scale;
+    if (b == NULL || scalingList == NULL || useDefaultScalingMatrixFlag == NULL || sizeOfScalingList <= 0)
+    {
+        return;
+    }
     for( int j = 0; j < sizeOfScalingList; j++ )
     {
+        if (scalingList[ j ] < 0 || scalingList[ j ] > 255)
+        {
+            b->overrun = 1;
+            return;
+        }
         if( nextScale != 0 )
         {
             if (useDefaultScalingMatrixFlag[0]) {
@@ -534,9 +592,14 @@ void write_vui_parameters(sps_t* sps, bs_t* b)
 
 void write_hrd_parameters(hrd_t* hrd, bs_t* b)
 {
-    if (hrd->cpb_cnt_minus1 > 31)
+    if (hrd == NULL || b == NULL)
     {
-        hrd->cpb_cnt_minus1 = 31;
+        return;
+    }
+    if (hrd->cpb_cnt_minus1 < 0 || hrd->cpb_cnt_minus1 > 31)
+    {
+        b->overrun = 1;
+        return;
     }
 
     bs_write_ue(b, hrd->cpb_cnt_minus1);
@@ -556,6 +619,10 @@ void write_hrd_parameters(hrd_t* hrd, bs_t* b)
 
 void write_rbsp_trailing_bits(bs_t* b)
 {
+    if (b == NULL)
+    {
+        return;
+    }
     bs_write_u(b, 1, 1);
 
     while( !bs_byte_aligned(b) )
