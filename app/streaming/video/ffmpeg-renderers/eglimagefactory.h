@@ -6,8 +6,6 @@
 #include <va/va_drmcommon.h>
 #endif
 
-#include <optional>
-
 class EglImageFactory
 {
     class EglImageContext {

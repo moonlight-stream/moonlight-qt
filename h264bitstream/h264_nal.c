@@ -28,13 +28,28 @@
 h264_stream_t* h264_new()
 {
     h264_stream_t* h = (h264_stream_t*)calloc(1, sizeof(h264_stream_t));
+    if (h == NULL)
+    {
+        return NULL;
+    }
     h->nal = (nal_t*)calloc(1, sizeof(nal_t));
     h->sps = (sps_t*)calloc(1, sizeof(sps_t));
+    if (h->nal == NULL || h->sps == NULL)
+    {
+        free(h->nal);
+        free(h->sps);
+        free(h);
+        return NULL;
+    }
     return h;
 }
 
 void h264_free(h264_stream_t* h)
 {
+    if (h == NULL)
+    {
+        return;
+    }
     free(h->nal);
     free(h->sps);
     free(h);
@@ -43,32 +58,36 @@ void h264_free(h264_stream_t* h)
 int find_nal_unit(uint8_t* buf, int size, int* nal_start, int* nal_end)
 {
     int i;
-    *nal_start = 0;
-    *nal_end = 0;
+    if (nal_start) { *nal_start = 0; }
+    if (nal_end) { *nal_end = 0; }
+    if (buf == NULL || nal_start == NULL || nal_end == NULL || size < 3)
+    {
+        return 0;
+    }
 
     i = 0;
     while (
-        (i + 2 < size) &&
+        (i < size - 2) &&
         (buf[i] != 0 || buf[i+1] != 0 || buf[i+2] != 0x01) &&
-        (i + 3 >= size || buf[i] != 0 || buf[i+1] != 0 || buf[i+2] != 0 || buf[i+3] != 0x01)
+        (i >= size - 3 || buf[i] != 0 || buf[i+1] != 0 || buf[i+2] != 0 || buf[i+3] != 0x01)
         )
     {
         i++;
     }
 
-    if (i + 2 >= size) { return 0; }
+    if (i >= size - 2) { return 0; }
 
     if (buf[i] != 0 || buf[i+1] != 0 || buf[i+2] != 0x01)
     {
         i++;
     }
 
-    if (i + 2 >= size || buf[i] != 0 || buf[i+1] != 0 || buf[i+2] != 0x01) { return 0; }
+    if (i >= size - 2 || buf[i] != 0 || buf[i+1] != 0 || buf[i+2] != 0x01) { return 0; }
     i += 3;
     *nal_start = i;
 
     while (
-        (i + 2 < size) &&
+        (i < size - 2) &&
         (buf[i] != 0 || buf[i+1] != 0 || buf[i+2] != 0) &&
         (buf[i] != 0 || buf[i+1] != 0 || buf[i+2] != 0x01)
         )
@@ -76,7 +95,7 @@ int find_nal_unit(uint8_t* buf, int size, int* nal_start, int* nal_end)
         i++;
     }
 
-    if (i + 2 >= size) { *nal_end = size; return (*nal_end - *nal_start); }
+    if (i >= size - 2) { *nal_end = size; return (*nal_end - *nal_start); }
 
     *nal_end = i;
     return (*nal_end - *nal_start);
@@ -88,7 +107,13 @@ int rbsp_to_nal(const uint8_t* rbsp_buf, const int* rbsp_size, uint8_t* nal_buf,
     int j     = 1;
     int count = 0;
 
-    if (*nal_size > 0) { nal_buf[0] = 0x00; }
+    if (rbsp_buf == NULL || rbsp_size == NULL || nal_buf == NULL || nal_size == NULL ||
+        *rbsp_size < 0 || *nal_size < 1)
+    {
+        return -1;
+    }
+
+    nal_buf[0] = 0x00;
 
     for ( i = 0; i < *rbsp_size ; )
     {
@@ -126,6 +151,12 @@ int nal_to_rbsp(const uint8_t* nal_buf, int* nal_size, uint8_t* rbsp_buf, int* r
     int i;
     int j     = 0;
     int count = 0;
+
+    if (nal_buf == NULL || nal_size == NULL || rbsp_buf == NULL || rbsp_size == NULL ||
+        *nal_size < 0 || *rbsp_size < 0)
+    {
+        return -1;
+    }
 
     for( i = 0; i < *nal_size; i++ )
     {

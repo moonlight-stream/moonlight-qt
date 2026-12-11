@@ -8,8 +8,13 @@
 
 #include <QThread>
 #include <QThreadPool>
+#include <QRunnable>
+#include <QSettings>
 #include <QCoreApplication>
-#include <QRandomGenerator>
+#include <QUrl>
+
+#include <algorithm>
+#include <utility>
 
 #define SER_HOSTS "hosts"
 #define SER_HOSTS_BACKUP "hostsbackup"
@@ -205,9 +210,13 @@ ComputerManager::~ComputerManager()
     // Stop the delayed flush thread before acquiring the lock in write mode
     // to avoid deadlocking with a flush that needs the lock in read mode.
     {
-        // Wake the delayed flush thread
-        m_DelayedFlushThread->requestInterruption();
-        m_DelayedFlushCondition.wakeOne();
+        // Acquire the delayed flush mutex before requesting interruption and
+        // waking the thread so we cannot race with its predicate check and wait().
+        {
+            QMutexLocker locker(&m_DelayedFlushMutex);
+            m_DelayedFlushThread->requestInterruption();
+            m_DelayedFlushCondition.wakeOne();
+        }
 
         // Wait for it to terminate (and finish any pending flush)
         m_DelayedFlushThread->wait();
@@ -1005,7 +1014,14 @@ void ComputerManager::addNewHost(NvAddress address, bool mdns, QString name, NvA
 
 QString ComputerManager::generatePinString()
 {
-    return QString::asprintf("%04u", QRandomGenerator::system()->bounded(10000));
+    char* pin = LiGeneratePairingPin();
+    if (pin == nullptr) {
+        return {};
+    }
+
+    QString pinStr = QString::fromUtf8(pin);
+    LiFreePairingPin(pin);
+    return pinStr;
 }
 
 #include "computermanager.moc"

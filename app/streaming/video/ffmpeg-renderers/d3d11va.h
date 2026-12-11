@@ -12,6 +12,8 @@ extern "C" {
 #include <wrl/client.h>
 #include <wrl/wrappers/corewrappers.h>
 
+#include <vector>
+
 class D3D11VARenderer : public IFFmpegRenderer
 {
 public:
@@ -90,7 +92,7 @@ private:
     DXGI_FORMAT m_TextureFormat;
     int m_DisplayWidth;
     int m_DisplayHeight;
-    AVColorTransferCharacteristic m_LastColorTrc;
+    AVColorTransferCharacteristic m_SwapChainColorTrc;
 
     bool m_AllowTearing;
 

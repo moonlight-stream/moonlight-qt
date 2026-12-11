@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QNetworkAccessManager>
+#include <QVector>
 
 class AutoUpdateChecker : public QObject
 {

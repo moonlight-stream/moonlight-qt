@@ -9,6 +9,9 @@
 
 #include <Limelight.h>
 
+#include <QString>
+#include <QtGlobal>
+
 #define TRY_INIT_RENDERER(renderer, opusConfig)        \
 {                                                      \
     IAudioRenderer* __renderer = new renderer();       \

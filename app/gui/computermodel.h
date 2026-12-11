@@ -1,7 +1,10 @@
+#pragma once
+
 #include "backend/computermanager.h"
 #include "streaming/session.h"
 
 #include <QAbstractListModel>
+#include <QVector>
 
 class ComputerModel : public QAbstractListModel
 {

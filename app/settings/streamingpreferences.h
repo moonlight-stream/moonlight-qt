@@ -1,7 +1,6 @@
 #pragma once
 
 #include <QObject>
-#include <QRect>
 #include <QQmlEngine>
 
 class StreamingPreferences : public QObject

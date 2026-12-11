@@ -7,6 +7,11 @@
 
 #include <SDL_syswm.h>
 
+#include <QString>
+
+#include <algorithm>
+#include <string.h>
+
 extern "C" {
 #include <libavutil/pixdesc.h>
 #include <libavutil/opt.h>
@@ -425,8 +430,11 @@ ReadbackRetry:
             goto Exit;
         }
 
-        // Never alpha blend this texture when rendering
+        // Never alpha blend the video texture when rendering
         SDL_SetTextureBlendMode(m_Texture, SDL_BLENDMODE_NONE);
+
+        // Use linear scaling for the video texture
+        SDL_SetTextureScaleMode(m_Texture, SDL_ScaleModeLinear);
 
 #ifdef HAVE_CUDA
         if (frame->format == AV_PIX_FMT_CUDA) {
