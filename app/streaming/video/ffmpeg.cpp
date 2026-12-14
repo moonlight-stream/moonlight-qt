@@ -244,6 +244,7 @@ FFmpegVideoDecoder::FFmpegVideoDecoder(bool testOnly)
       m_FramesIn(0),
       m_FramesOut(0),
       m_LastFrameNumber(0),
+      m_LastReceivedBytes(0),
       m_StreamFps(0),
       m_VideoFormat(0),
       m_NeedsSpsFixup(false),
@@ -881,28 +882,20 @@ void FFmpegVideoDecoder::stringifyVideoStats(VIDEO_STATS& stats, char* output, i
 
     if (stats.receivedFps > 0) {
         if (m_VideoDecoderCtx != nullptr) {
-#ifdef DISPLAY_BITRATE
             double avgVideoMbps = m_BwTracker.GetAverageMbps();
             double peakVideoMbps = m_BwTracker.GetPeakMbps();
-#endif
 
             ret = snprintf(&output[offset],
                            length - offset,
                            "Video stream: %dx%d %.2f FPS (Codec: %s)\n"
-#ifdef DISPLAY_BITRATE
-                           "Bitrate: %.1f Mbps, Peak (%us): %.1f\n"
-#endif
-                           ,
+                           "Bitrate: %.1f Mbps, Peak (%us): %.1f\n",
                            m_VideoDecoderCtx->width,
                            m_VideoDecoderCtx->height,
                            stats.totalFps,
-                           codecString
-#ifdef DISPLAY_BITRATE
-                           ,
+                           codecString,
                            avgVideoMbps,
                            m_BwTracker.GetWindowSeconds(),
                            peakVideoMbps
-#endif
                            );
             if (ret < 0 || ret >= length - offset) {
                 SDL_assert(false);
@@ -2126,6 +2119,15 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         return DR_NEED_IDR;
     }
 
+    // The bitrate is measured from the bytes received on the video and audio
+    // sockets, so it includes FEC and packet headers. These counters wrap
+    // around, so only the difference between two readings is meaningful.
+    RTP_VIDEO_STATS rtpVideoStats;
+    RTP_AUDIO_STATS rtpAudioStats;
+    LiGetRTPVideoStats(&rtpVideoStats);
+    LiGetRTPAudioStats(&rtpAudioStats);
+    uint32_t receivedBytes = rtpVideoStats.byteCountReceived + rtpAudioStats.byteCountReceived;
+
     if (!m_LastFrameNumber) {
         m_ActiveWndVideoStats.measurementStartUs = LiGetMicroseconds();
         m_LastFrameNumber = du->frameNumber;
@@ -2135,9 +2137,11 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
         m_ActiveWndVideoStats.networkDroppedFrames += du->frameNumber - (m_LastFrameNumber + 1);
         m_ActiveWndVideoStats.totalFrames += du->frameNumber - (m_LastFrameNumber + 1);
         m_LastFrameNumber = du->frameNumber;
+
+        m_BwTracker.AddBytes(receivedBytes - m_LastReceivedBytes);
     }
 
-    m_BwTracker.AddBytes(du->fullLength);
+    m_LastReceivedBytes = receivedBytes;
 
     // Flip stats windows roughly every second
     if (LiGetMicroseconds() > m_ActiveWndVideoStats.measurementStartUs + 1000000) {
