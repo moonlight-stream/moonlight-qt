@@ -2213,6 +2213,15 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
                     errorstring,
                     du->frameNumber);
 
+        // A failed submission can leave the rejected packet stuck inside the
+        // decoder, which makes every later avcodec_send_packet() call fail with
+        // EAGAIN, including the IDR frame we're about to request. Flush the
+        // decoder so that IDR frame is accepted. This also discards any frames
+        // that were submitted but not output yet.
+        avcodec_flush_buffers(m_VideoDecoderCtx);
+        m_FramesIn = m_FramesOut;
+        m_FrameInfoQueue.clear();
+
         // If we've failed a bunch of decodes in a row, the decoder/renderer is
         // clearly unhealthy, so let's generate a synthetic reset event to trigger
         // the event loop to destroy and recreate the decoder.
