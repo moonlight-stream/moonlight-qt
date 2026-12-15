@@ -25,10 +25,10 @@ AutoUpdateChecker::AutoUpdateChecker(QObject *parent) :
 
     QString currentVersion(VERSION_STR);
     qDebug() << "Current Moonlight version:" << currentVersion;
-    parseStringToVersionQuad(currentVersion, m_CurrentVersionQuad);
+    m_CurrentVersion = QVersionNumber::fromString(currentVersion);
 
     // Should at least have a 1.0-style version number
-    Q_ASSERT(m_CurrentVersionQuad.count() > 1);
+    Q_ASSERT(m_CurrentVersion.segmentCount() > 1);
 }
 
 void AutoUpdateChecker::start()
@@ -59,14 +59,6 @@ void AutoUpdateChecker::start()
 #endif
 }
 
-void AutoUpdateChecker::parseStringToVersionQuad(QString& string, QVector<int>& version)
-{
-    QStringList list = string.split('.');
-    for (const QString& component : std::as_const(list)) {
-        version.append(component.toInt());
-    }
-}
-
 QString AutoUpdateChecker::getPlatform()
 {
 #if defined(STEAM_LINK)
@@ -80,32 +72,6 @@ QString AutoUpdateChecker::getPlatform()
 #else
     return QSysInfo::productType();
 #endif
-}
-
-int AutoUpdateChecker::compareVersion(QVector<int>& version1, QVector<int>& version2) {
-    for (int i = 0;; i++) {
-        int v1Val = 0;
-        int v2Val = 0;
-
-        // Treat missing decimal places as 0
-        if (i < version1.count()) {
-            v1Val = version1[i];
-        }
-        if (i < version2.count()) {
-            v2Val = version2[i];
-        }
-        if (i >= version1.count() && i >= version2.count()) {
-            // Equal versions
-            return 0;
-        }
-
-        if (v1Val < v2Val) {
-            return -1;
-        }
-        else if (v1Val > v2Val) {
-            return 1;
-        }
-    }
 }
 
 void AutoUpdateChecker::handleUpdateCheckRequestFinished(QNetworkReply* reply)
@@ -167,15 +133,11 @@ void AutoUpdateChecker::handleUpdateCheckRequestFinished(QNetworkReply* reply)
 
                     // Check the kernel version minimum if one exists
                     if (updateObj.contains("kernel_version_at_least") && updateObj["kernel_version_at_least"].isString()) {
-                        QVector<int> requiredVersionQuad;
-                        QVector<int> actualVersionQuad;
-
                         QString requiredVersion = updateObj["kernel_version_at_least"].toString();
                         QString actualVersion = QSysInfo::kernelVersion();
-                        parseStringToVersionQuad(requiredVersion, requiredVersionQuad);
-                        parseStringToVersionQuad(actualVersion, actualVersionQuad);
 
-                        if (compareVersion(actualVersionQuad, requiredVersionQuad) < 0) {
+                        if (QVersionNumber::compare(QVersionNumber::fromString(actualVersion),
+                                                    QVersionNumber::fromString(requiredVersion)) < 0) {
                             qDebug() << "Skipping manifest entry due to kernel version (" << actualVersion << "<" << requiredVersion << ")";
                             continue;
                         }
@@ -186,10 +148,7 @@ void AutoUpdateChecker::handleUpdateCheckRequestFinished(QNetworkReply* reply)
                     QString latestVersion = updateObj["version"].toString();
                     qDebug() << "Latest version of Moonlight for this platform is:" << latestVersion;
 
-                    QVector<int> latestVersionQuad;
-                    parseStringToVersionQuad(latestVersion, latestVersionQuad);
-
-                    int res = compareVersion(m_CurrentVersionQuad, latestVersionQuad);
+                    int res = QVersionNumber::compare(m_CurrentVersion, QVersionNumber::fromString(latestVersion));
                     if (res < 0) {
                         // m_CurrentVersionQuad < latestVersionQuad
                         qDebug() << "Update available";
