@@ -36,6 +36,9 @@ NvComputer::NvComputer(QSettings& settings)
     this->uuid = settings.value(SER_UUID).toString();
     this->hasCustomName = settings.value(SER_CUSTOMNAME).toBool();
     this->macAddress = settings.value(SER_MAC).toByteArray();
+    if (this->macAddress.size() != 6 || this->macAddress == QByteArray(6, '\0')) {
+        this->macAddress.clear();
+    }
     this->localAddress = NvAddress(settings.value(SER_LOCALADDR).toString(),
                                    settings.value(SER_LOCALPORT, QVariant(DEFAULT_HTTP_PORT)).toUInt());
     this->remoteAddress = NvAddress(settings.value(SER_REMOTEADDR).toString(),
@@ -146,10 +149,22 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
 
     this->uuid = NvHTTP::getXmlString(serverInfo, "uniqueid");
     QString newMacString = NvHTTP::getXmlString(serverInfo, "mac");
-    if (newMacString != "00:00:00:00:00:00") {
-        QStringList macOctets = newMacString.split(':');
+    QStringList macOctets = newMacString.split(':');
+    if (macOctets.size() == 6) {
+        QByteArray parsedMac;
+        parsedMac.reserve(6);
+        bool validMac = true;
         for (const QString& macOctet : std::as_const(macOctets)) {
-            this->macAddress.append((char) macOctet.toInt(nullptr, 16));
+            bool ok = false;
+            int octet = macOctet.toInt(&ok, 16);
+            if (!ok || octet < 0 || octet > 0xFF) {
+                validMac = false;
+                break;
+            }
+            parsedMac.append((char)octet);
+        }
+        if (validMac && parsedMac != QByteArray(6, '\0')) {
+            this->macAddress = parsedMac;
         }
     }
 
@@ -232,8 +247,8 @@ bool NvComputer::wake() const
             return true;
         }
 
-        if (macAddress.isEmpty()) {
-            qWarning() << name << "has no MAC address stored";
+        if (macAddress.size() != 6) {
+            qWarning() << name << "has no valid MAC address stored";
             return false;
         }
 
