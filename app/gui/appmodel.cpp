@@ -307,7 +307,13 @@ void AppModel::handleBoxArtLoaded(NvComputer* computer, NvApp app, QUrl /* image
 {
     Q_ASSERT(computer == m_Computer);
 
-    int index = m_VisibleApps.indexOf(app);
+    int index = -1;
+    for (int i = 0; i < m_VisibleApps.count(); i++) {
+        if (m_VisibleApps.at(i).id == app.id) {
+            index = i;
+            break;
+        }
+    }
 
     // Make sure we're not delivering a callback to an app that's already been removed
     if (index >= 0) {
