@@ -117,16 +117,18 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         if (SDL_HasClipboardText() && (text = SDL_GetClipboardText()) != nullptr) {
             // Sending both CR and LF will lead to two newlines in the destination for
             // each newline in the source, so we fix up any CRLFs into just a single LF.
-            for (char* c = text; *c != 0; c++) {
-                if (*c == '\r' && *(c + 1) == '\n') {
-                    // We're using strlen() rather than strlen() - 1 since we need to add 1
-                    // to copy the null terminator which is not included in strlen()'s count.
-                    memmove(c, c + 1, strlen(c));
+            char* read = text;
+            char* write = text;
+            while (*read != '\0') {
+                if (*read == '\r' && *(read + 1) == '\n') {
+                    read++;
                 }
+                *write++ = *read++;
             }
+            *write = '\0';
 
             // Send this text to the PC
-            LiSendUtf8TextEvent(text, (unsigned int)strlen(text));
+            LiSendUtf8TextEvent(text, (unsigned int)(write - text));
 
             // SDL_GetClipboardText() allocates, so we must free
             SDL_free((void*)text);
