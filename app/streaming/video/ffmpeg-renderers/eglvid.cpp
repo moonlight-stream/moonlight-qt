@@ -488,8 +488,13 @@ bool EGLRenderer::initialize(PDECODER_PARAMETERS params)
                     r, g, b, a);
     }
 
-    SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &m_GlesMajorVersion);
-    SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &m_GlesMinorVersion);
+    // Parse the actual driver GLES version from GL_VERSION rather than relying solely
+    // on SDL_GL_GetAttribute(), which reports the requested context version (2.0).
+    const char* glVersion = (const char*)glGetString(GL_VERSION);
+    if (glVersion == nullptr || SDL_sscanf(glVersion, "OpenGL ES %d.%d", &m_GlesMajorVersion, &m_GlesMinorVersion) != 2) {
+        SDL_GL_GetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, &m_GlesMajorVersion);
+        SDL_GL_GetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, &m_GlesMinorVersion);
+    }
 
     // We can use GL_UNPACK_ROW_LENGTH for a more optimized upload of non-tightly-packed textures
     m_HasExtUnpackSubimage = SDL_GL_ExtensionSupported("GL_EXT_unpack_subimage");
@@ -501,36 +506,42 @@ bool EGLRenderer::initialize(PDECODER_PARAMETERS params)
     }
 
     const EGLExtensions eglExtensions(m_EGLDisplay);
-    if (!eglExtensions.isSupported("EGL_KHR_image_base") &&
-        !eglExtensions.isSupported("EGL_KHR_image")) {
-        EGL_LOG(Error, "EGL_KHR_image unsupported");
-        return false;
-    }
-    else if (!SDL_GL_ExtensionSupported("GL_OES_EGL_image")) {
-        EGL_LOG(Error, "GL_OES_EGL_image unsupported");
+    EGL_LOG(Info,
+            "Using OpenGL ES %d.%d on EGL %d.%d",
+            m_GlesMajorVersion,
+            m_GlesMinorVersion,
+            eglExtensions.getMajorVersion(),
+            eglExtensions.getMinorVersion());
+
+    if (!SDL_GL_ExtensionSupported("GL_OES_EGL_image_external")) {
+        EGL_LOG(Error, "GL_OES_EGL_image_external unsupported");
         return false;
     }
 
-    if (!m_Backend->initializeEGL(this, m_EGLDisplay, eglExtensions))
-        return false;
-
-    if (!(m_glEGLImageTargetTexture2DOES = (typeof(m_glEGLImageTargetTexture2DOES))eglGetProcAddress("glEGLImageTargetTexture2DOES"))) {
+    if (!(m_glEGLImageTargetTexture2DOES = (typeof(m_glEGLImageTargetTexture2DOES))SDL_GL_GetProcAddress("glEGLImageTargetTexture2DOES"))) {
         EGL_LOG(Error,
                 "EGL: cannot retrieve `glEGLImageTargetTexture2DOES` address");
         return false;
     }
 
-    // Vertex arrays are an extension on OpenGL ES 2.0
-    if (SDL_GL_ExtensionSupported("GL_OES_vertex_array_object")) {
-        m_glGenVertexArraysOES = (typeof(m_glGenVertexArraysOES))eglGetProcAddress("glGenVertexArraysOES");
-        m_glBindVertexArrayOES = (typeof(m_glBindVertexArrayOES))eglGetProcAddress("glBindVertexArrayOES");
-        m_glDeleteVertexArraysOES = (typeof(m_glDeleteVertexArraysOES))eglGetProcAddress("glDeleteVertexArraysOES");
+    // Vertex arrays are included in OpenGL ES 3.0 as part of the standard
+    if (m_GlesMajorVersion >= 3) {
+        m_glGenVertexArraysOES = (typeof(m_glGenVertexArraysOES))SDL_GL_GetProcAddress("glGenVertexArrays");
+        m_glBindVertexArrayOES = (typeof(m_glBindVertexArrayOES))SDL_GL_GetProcAddress("glBindVertexArray");
+        m_glDeleteVertexArraysOES = (typeof(m_glDeleteVertexArraysOES))SDL_GL_GetProcAddress("glDeleteVertexArrays");
+
+        if (!m_glGenVertexArraysOES || !m_glBindVertexArrayOES || !m_glDeleteVertexArraysOES) {
+            m_glGenVertexArraysOES = nullptr;
+            m_glBindVertexArrayOES = nullptr;
+            m_glDeleteVertexArraysOES = nullptr;
+        }
     }
-    else {
-        // They are included in OpenGL ES 3.0 as part of the standard
-        m_glGenVertexArraysOES = (typeof(m_glGenVertexArraysOES))eglGetProcAddress("glGenVertexArrays");
-        m_glBindVertexArrayOES = (typeof(m_glBindVertexArrayOES))eglGetProcAddress("glBindVertexArray");
-        m_glDeleteVertexArraysOES = (typeof(m_glDeleteVertexArraysOES))eglGetProcAddress("glDeleteVertexArrays");
+
+    // They are an extension on OpenGL ES 2.0
+    if (!m_glGenVertexArraysOES && SDL_GL_ExtensionSupported("GL_OES_vertex_array_object")) {
+        m_glGenVertexArraysOES = (typeof(m_glGenVertexArraysOES))SDL_GL_GetProcAddress("glGenVertexArraysOES");
+        m_glBindVertexArrayOES = (typeof(m_glBindVertexArrayOES))SDL_GL_GetProcAddress("glBindVertexArrayOES");
+        m_glDeleteVertexArraysOES = (typeof(m_glDeleteVertexArraysOES))SDL_GL_GetProcAddress("glDeleteVertexArraysOES");
     }
 
     if (!m_glGenVertexArraysOES || !m_glBindVertexArrayOES || !m_glDeleteVertexArraysOES) {
@@ -538,18 +549,29 @@ bool EGLRenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
 
+    if (!m_Backend->initializeEGL(this, m_EGLDisplay, eglExtensions)) {
+        return false;
+    }
+
+    // EGL 1.5 introduced sync support to the core specification
+    if (eglExtensions.versionAtLeast(1, 5)) {
+        m_eglCreateSync = (typeof(m_eglCreateSync))eglGetProcAddress("eglCreateSync");
+        m_eglDestroySync = (typeof(m_eglDestroySync))eglGetProcAddress("eglDestroySync");
+        m_eglClientWaitSync = (typeof(m_eglClientWaitSync))eglGetProcAddress("eglClientWaitSync");
+
+        if (!m_eglCreateSync || !m_eglDestroySync || !m_eglClientWaitSync) {
+            m_eglCreateSync = nullptr;
+            m_eglDestroySync = nullptr;
+            m_eglClientWaitSync = nullptr;
+        }
+    }
+
     // EGL_KHR_fence_sync is an extension for EGL 1.1+
-    if (eglExtensions.isSupported("EGL_KHR_fence_sync")) {
+    if (!m_eglCreateSync && eglExtensions.isSupported("EGL_KHR_fence_sync")) {
         // eglCreateSyncKHR() has a slightly different prototype to eglCreateSync()
         m_eglCreateSyncKHR = (typeof(m_eglCreateSyncKHR))eglGetProcAddress("eglCreateSyncKHR");
         m_eglDestroySync = (typeof(m_eglDestroySync))eglGetProcAddress("eglDestroySyncKHR");
         m_eglClientWaitSync = (typeof(m_eglClientWaitSync))eglGetProcAddress("eglClientWaitSyncKHR");
-    }
-    else {
-        // EGL 1.5 introduced sync support to the core specification
-        m_eglCreateSync = (typeof(m_eglCreateSync))eglGetProcAddress("eglCreateSync");
-        m_eglDestroySync = (typeof(m_eglDestroySync))eglGetProcAddress("eglDestroySync");
-        m_eglClientWaitSync = (typeof(m_eglClientWaitSync))eglGetProcAddress("eglClientWaitSync");
     }
 
     if (!(m_eglCreateSync || m_eglCreateSyncKHR) || !m_eglDestroySync || !m_eglClientWaitSync) {

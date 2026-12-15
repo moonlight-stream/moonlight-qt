@@ -131,8 +131,13 @@ public:
     EGLExtensions(EGLDisplay dpy);
     ~EGLExtensions() {}
     bool isSupported(const QString &extension) const;
+    bool versionAtLeast(int major, int minor) const;
+    int getMajorVersion() const;
+    int getMinorVersion() const;
 private:
     const QStringList m_Extensions;
+    int m_MajorVersion;
+    int m_MinorVersion;
 };
 
 #endif
