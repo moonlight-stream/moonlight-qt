@@ -64,6 +64,7 @@ CenteredGridView {
 
             if (detectedPortBlocking) {
                 errorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
+                errorDialog.helpText = ""
             }
             else {
                 errorDialog.helpText = qsTr("Click the Help button for possible solutions.")
