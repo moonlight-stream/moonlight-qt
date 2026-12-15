@@ -183,7 +183,7 @@ void StreamingPreferences::reload()
 #endif
     }
     if (defaultVer < 2) {
-        if (windowMode == WindowMode::WM_FULLSCREEN && WMUtils::isRunningWayland()) {
+        if (windowMode == WindowMode::WM_FULLSCREEN && WMUtils::isRunningWayland() && !WMUtils::isGpuSlow()) {
             windowMode = WindowMode::WM_FULLSCREEN_DESKTOP;
         }
     }
