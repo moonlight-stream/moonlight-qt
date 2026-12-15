@@ -115,7 +115,14 @@ public:
         if (!match.hasMatch()) {
             showError(QString("Invalid %1 format: %2").arg(name, value(name)));
         }
-        return qMakePair(match.captured(1).toInt(), match.captured(2).toInt());
+        bool widthOk = false;
+        bool heightOk = false;
+        int width = match.captured(1).toInt(&widthOk);
+        int height = match.captured(2).toInt(&heightOk);
+        if (!widthOk || !heightOk || width <= 0 || height <= 0) {
+            showError(QString("Invalid %1 value: %2").arg(name, value(name)));
+        }
+        return qMakePair(width, height);
     }
 
     void addFlagOption(QString name, QString descriptiveName)
@@ -410,6 +417,9 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     // Resolve --fps option
     if (parser.isSet("fps")) {
         preferences->fps = parser.getIntOption("fps");
+        if (preferences->fps <= 0) {
+            parser.showError("FPS must be greater than 0");
+        }
         if (!inRange(preferences->fps, 10, 480)) {
             fprintf(stderr, "Warning: FPS is out of the supported range (10 - 480 FPS). Performance may suffer!\n");
         }
