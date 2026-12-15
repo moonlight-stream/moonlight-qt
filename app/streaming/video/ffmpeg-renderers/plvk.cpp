@@ -625,6 +625,9 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
         vkDeviceContext->lock_queue = lockQueue;
         vkDeviceContext->unlock_queue = unlockQueue;
 #endif
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 32, 100) && PL_API_VER >= 387
+        vkDeviceContext->queue_flags = m_Vulkan->queue_graphics.flags;
+#endif
 
         // Populate the device queues for decoding this video format
         if (!populateQueues(params->videoFormat)) {
