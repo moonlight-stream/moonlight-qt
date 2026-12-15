@@ -1,18 +1,35 @@
 #include "identitymanager.h"
-#include "opensslutils.h"
 #include "utils.h"
 
+#include <Limelight.h>
+
 #include <QDebug>
+#include <QScopedPointer>
 #include <QSslSocket>
 
+#include <openssl/bio.h>
+#include <openssl/crypto.h>
+#include <openssl/opensslv.h>
 #include <openssl/pem.h>
-#include <openssl/rsa.h>
-#include <openssl/x509.h>
 #include <openssl/rand.h>
+
+#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
+#define OpenSSL_version_num() SSLeay()
+#endif
 
 #define SER_UNIQUEID "uniqueid"
 #define SER_CERT "certificate"
 #define SER_KEY "key"
+
+namespace {
+struct ClientKeyPairDeleter
+{
+    static inline void cleanup(PCLIENT_KEYPAIR keyPair)
+    {
+        LiFreeClientKeyPair(keyPair);
+    }
+};
+}
 
 IdentityManager* IdentityManager::s_Im = nullptr;
 
@@ -28,107 +45,41 @@ IdentityManager::get()
     return s_Im;
 }
 
-static EVP_PKEY* generatePrivateKey()
+void IdentityManager::createCredentials(QSettings& settings)
 {
     QByteArray keyAlgo = qgetenv("CLIENT_KEY_ALGORITHM").trimmed();
     QByteArray keyParam = qgetenv("CLIENT_KEY_PARAMETER").trimmed();
+    QScopedPointer<CLIENT_KEYPAIR, ClientKeyPairDeleter> keyPair;
 
     if (!keyAlgo.isEmpty()) {
-        EVP_PKEY* pk = nullptr;
-        if (keyAlgo.compare("RSA", Qt::CaseInsensitive) == 0) {
-            bool ok = false;
-            int bits = keyParam.isEmpty() ? 4096 : keyParam.toInt(&ok);
-            if (!keyParam.isEmpty() && (!ok || bits <= 0)) {
-                qWarning() << "Invalid CLIENT_KEY_PARAMETER for RSA:" << keyParam;
-            }
-            else {
-                qInfo() << "Generating custom client key: RSA" << bits;
-                pk = EVP_RSA_gen(bits);
-            }
-        }
-#if (OPENSSL_VERSION_NUMBER >= 0x30000000L)
-        else if (keyAlgo.compare("EC", Qt::CaseInsensitive) == 0 ||
-                 keyAlgo.compare("ECDSA", Qt::CaseInsensitive) == 0) {
-            QByteArray curve = keyParam.isEmpty() ? QByteArray("P-256") : keyParam;
-            qInfo() << "Generating custom client key: EC" << curve;
-            pk = EVP_PKEY_Q_keygen(nullptr, nullptr, "EC", curve.constData());
-        }
-        else {
-            if (!keyParam.isEmpty()) {
-                qWarning() << "Ignoring CLIENT_KEY_PARAMETER for algorithm" << keyAlgo << ":" << keyParam;
-            }
-            qInfo() << "Generating custom client key:" << keyAlgo;
-            pk = EVP_PKEY_Q_keygen(nullptr, nullptr, keyAlgo.constData());
-        }
-#else
-        else {
-            qWarning() << "Custom client key algorithm" << keyAlgo << "requires OpenSSL 3.0+";
-        }
-#endif
+        CLIENT_KEYPAIR_CONFIG config = {};
+        config.algorithm = keyAlgo.constData();
+        config.parameter = keyParam.isEmpty() ? nullptr : keyParam.constData();
 
-        if (pk != nullptr) {
-            return pk;
+        keyPair.reset(LiGenerateClientKeyPair(&config));
+        if (!keyPair) {
+            qWarning() << "Failed to generate custom client key for algorithm" << keyAlgo
+                       << "with parameter" << keyParam << "- falling back to default";
         }
-
-        qWarning() << "Failed to generate custom client key for algorithm" << keyAlgo
-                   << "with parameter" << keyParam << "- falling back to default RSA-4096";
     }
     else if (!keyParam.isEmpty()) {
         qWarning() << "Ignoring CLIENT_KEY_PARAMETER without CLIENT_KEY_ALGORITHM:" << keyParam;
     }
 
-    return EVP_RSA_gen(4096);
-}
-
-void IdentityManager::createCredentials(QSettings& settings)
-{
-    X509* cert = X509_new();
-    THROW_BAD_ALLOC_IF_NULL(cert);
-
-    EVP_PKEY* pk = generatePrivateKey();
-    THROW_BAD_ALLOC_IF_NULL(pk);
-
-    X509_set_version(cert, 2);
-    ASN1_INTEGER_set(X509_get_serialNumber(cert), 0);
-    X509_gmtime_adj(X509_getm_notBefore(cert), 0);
-    X509_gmtime_adj(X509_getm_notAfter(cert), 60 * 60 * 24 * 365 * 20); // 20 yrs
-
-    X509_set_pubkey(cert, pk);
-
-    X509_NAME* name = X509_NAME_new();
-    THROW_BAD_ALLOC_IF_NULL(name);
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                               reinterpret_cast<unsigned char *>(const_cast<char*>("NVIDIA GameStream Client")),
-                               -1, -1, 0);
-    X509_set_subject_name(cert, name);
-    X509_set_issuer_name(cert, name);
-    X509_NAME_free(name);
-
-    if (X509_sign(cert, pk, OpenSSLUtils::getDigestForKey(pk)) <= 0) {
-        qFatal("Failed to sign newly generated certificate");
+    if (!keyPair) {
+        keyPair.reset(LiGenerateClientKeyPair(nullptr));
+        if (!keyPair) {
+            qFatal("Failed to generate client keypair");
+        }
     }
 
-    BIO* biokey = BIO_new(BIO_s_mem());
-    THROW_BAD_ALLOC_IF_NULL(biokey);
-    PEM_write_bio_PrivateKey(biokey, pk, NULL, NULL, 0, NULL, NULL);
-
-    BIO* biocert = BIO_new(BIO_s_mem());
-    THROW_BAD_ALLOC_IF_NULL(biocert);
-    PEM_write_bio_X509(biocert, cert);
-
-    BUF_MEM* mem;
-    BIO_get_mem_ptr(biokey, &mem);
-    m_CachedPrivateKey = QByteArray(mem->data, (int)mem->length);
+    m_CachedPrivateKey = QByteArray(keyPair->clientKeyPem);
     m_CachedSslKey = QSslKey();
 
-    BIO_get_mem_ptr(biocert, &mem);
-    m_CachedPemCert = QByteArray(mem->data, (int)mem->length);
+    m_CachedPemCert = QByteArray(keyPair->clientCertPem);
     m_CachedSslCert = QSslCertificate();
 
-    X509_free(cert);
-    EVP_PKEY_free(pk);
-    BIO_free(biokey);
-    BIO_free(biocert);
+    keyPair.reset();
 
     // Check that the new keypair is valid before persisting it
     if (getSslCertificate().isNull()) {
@@ -217,7 +168,11 @@ IdentityManager::getSslKey()
             m_CachedSslKey = QSslKey(m_CachedPrivateKey, keyAlg);
         }
         else if (static_cast<unsigned long>(QSslSocket::sslLibraryVersionNumber()) == OpenSSL_version_num()) {
-            BIO* bio = OpenSSLUtils::createBioFromByteArray(m_CachedPrivateKey);
+#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
+            BIO* bio = BIO_new_mem_buf(const_cast<char*>(m_CachedPrivateKey.constData()), static_cast<int>(m_CachedPrivateKey.size()));
+#else
+            BIO* bio = BIO_new_mem_buf(m_CachedPrivateKey.constData(), static_cast<int>(m_CachedPrivateKey.size()));
+#endif
             THROW_BAD_ALLOC_IF_NULL(bio);
 
             EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
