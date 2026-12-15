@@ -254,11 +254,13 @@ void SdlInputHandler::handleControllerAxisEvent(SDL_ControllerAxisEvent* event)
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                             "Unhandled controller axis: %d",
                             event->axis);
-                return;
+                break;
         }
 
-        // Check for another event to batch with
-        if (SDL_PeepEvents(&nextEvent, 1, SDL_PEEKEVENT, SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERAXISMOTION) <= 0) {
+        // Only batch consecutive axis motion events for this gamepad so we don't
+        // reorder axis updates past intervening button or device events.
+        if (SDL_PeepEvents(&nextEvent, 1, SDL_PEEKEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT) <= 0 ||
+                nextEvent.type != SDL_CONTROLLERAXISMOTION) {
             break;
         }
 
@@ -269,7 +271,7 @@ void SdlInputHandler::handleControllerAxisEvent(SDL_ControllerAxisEvent* event)
         }
 
         // Remove the next event to batch
-        SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_CONTROLLERAXISMOTION, SDL_CONTROLLERAXISMOTION);
+        SDL_PeepEvents(&nextEvent, 1, SDL_GETEVENT, SDL_FIRSTEVENT, SDL_LASTEVENT);
     }
 
     // Only send the gamepad state to the host if it's not in mouse emulation mode
