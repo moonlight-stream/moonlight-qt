@@ -402,18 +402,22 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
                 modifiers |= MODIFIER_EXTENDED;
                 break;
             case SDL_SCANCODE_LGUI:
-                if (!isSystemKeyCaptureActive()) {
-                    return;
-                }
                 keyCode = 0x5B;
                 modifiers |= MODIFIER_EXTENDED;
-                break;
-            case SDL_SCANCODE_RGUI:
-                if (!isSystemKeyCaptureActive()) {
+                if (!isSystemKeyCaptureActive() &&
+                        (event->state == SDL_PRESSED ||
+                         !m_KeysDown.contains(MAKE_KEYPRESS_STATE(keyCode | 0x8000, modifiers, 0)))) {
                     return;
                 }
+                break;
+            case SDL_SCANCODE_RGUI:
                 keyCode = 0x5C;
                 modifiers |= MODIFIER_EXTENDED;
+                if (!isSystemKeyCaptureActive() &&
+                        (event->state == SDL_PRESSED ||
+                         !m_KeysDown.contains(MAKE_KEYPRESS_STATE(keyCode | 0x8000, modifiers, 0)))) {
+                    return;
+                }
                 break;
             case SDL_SCANCODE_APPLICATION:
                 keyCode = 0x5D;
