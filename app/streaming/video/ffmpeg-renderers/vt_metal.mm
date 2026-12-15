@@ -12,6 +12,7 @@
 #include "path.h"
 
 #import <Cocoa/Cocoa.h>
+#import <QuartzCore/QuartzCore.h>
 #import <VideoToolbox/VideoToolbox.h>
 #import <AVFoundation/AVFoundation.h>
 #import <dispatch/dispatch.h>
@@ -22,6 +23,7 @@ extern "C" {
     #include <libavutil/pixdesc.h>
 }
 
+#include <atomic>
 #include <QtGlobal>
 
 struct CscParams
@@ -51,7 +53,8 @@ class VTMetalRenderer;
 
 @interface DisplayLinkDelegate : NSObject <CAMetalDisplayLinkDelegate>
 
-- (id)initWithRenderer:(VTMetalRenderer *)renderer;
+- (id)initWithRenderer:(VTMetalRenderer *)renderer generation:(uint64_t)generation;
+- (void)detachRenderer;
 
 @end
 
@@ -61,7 +64,6 @@ public:
     VTMetalRenderer(bool hwAccel)
         : VTBaseRenderer(RendererType::VTMetal),
           m_HwAccel(hwAccel),
-          m_Window(nullptr),
           m_HwContext(nullptr),
           m_MetalLayer(nullptr),
           m_MetalDisplayLink(nullptr),
@@ -69,6 +71,9 @@ public:
           m_LatestUnrenderedFrame(nullptr),
           m_FrameLock(SDL_CreateMutex()),
           m_FrameReady(SDL_CreateCond()),
+          m_DisplayLinkIdle(SDL_CreateCond()),
+          m_DisplayLinkGeneration(0),
+          m_ActiveDisplayLinkCallbacks(0),
           m_TextureCache(nullptr),
           m_CscParamsBuffer(nullptr),
           m_VideoVertexBuffer(nullptr),
@@ -95,9 +100,14 @@ public:
 
     virtual ~VTMetalRenderer() override
     { @autoreleasepool {
+        // CAMetalDisplayLink callbacks run on the main run loop, so a renderer that
+        // created a display link must be destroyed on the main thread.
+        SDL_assert(m_DisplayLinkGeneration == 0 || [NSThread isMainThread]);
+
         // Stop the display link and free associated state
         stopDisplayLink();
         av_frame_free(&m_LatestUnrenderedFrame);
+        SDL_DestroyCond(m_DisplayLinkIdle);
         SDL_DestroyCond(m_FrameReady);
         SDL_DestroyMutex(m_FrameLock);
 
@@ -285,6 +295,7 @@ public:
         }
 
         if (!hasFrameFormatChanged(frame) && !m_HdrMetadataChanged &&
+                m_CscParamsBuffer && m_VideoPipelineState && m_OverlayPipelineState &&
                 lumaTexWidth == m_LastCscLumaTexWidth && lumaTexHeight == m_LastCscLumaTexHeight &&
                 chromaTexWidth == m_LastCscChromaTexWidth && chromaTexHeight == m_LastCscChromaTexHeight) {
             return true;
@@ -296,6 +307,9 @@ public:
 
         // Stop the display link before changing the Metal layer
         stopDisplayLink();
+
+        [CATransaction begin];
+        [CATransaction setDisableActions:YES];
 
         switch (colorspace) {
         case COLORSPACE_REC_709:
@@ -343,6 +357,8 @@ public:
         else {
             m_MetalLayer.EDRMetadata = nullptr;
         }
+
+        [CATransaction commit];
 
         paramBuffer.bitnessScaleFactor = getBitnessScaleFactor(frame);
 
@@ -557,6 +573,20 @@ public:
     // Caller frees frame after we return
     virtual void renderFrameIntoDrawable(AVFrame* frame, id<CAMetalDrawable> drawable)
     { @autoreleasepool {
+        id<MTLTexture> texture = drawable.texture;
+        if (texture.width == 0 || texture.height == 0) {
+            return;
+        }
+
+        // Handle changes to the video size or drawable size
+        if (!updateVideoRegionSizeForFrame(frame, (int)texture.width, (int)texture.height)) {
+            // Trigger the main thread to recreate the decoder
+            SDL_Event event;
+            event.type = SDL_RENDER_DEVICE_RESET;
+            SDL_PushEvent(&event);
+            return;
+        }
+
         std::array<CVMetalTextureRef, MAX_VIDEO_PLANES> cvMetalTextures;
         std::array<id<MTLTexture>, MAX_VIDEO_PLANES> swTextures = {};
         size_t planes = getFramePlaneCount(frame);
@@ -578,7 +608,7 @@ public:
 
         // Prepare a render pass to render into the next drawable
         auto renderPassDescriptor = [MTLRenderPassDescriptor renderPassDescriptor];
-        renderPassDescriptor.colorAttachments[0].texture = drawable.texture;
+        renderPassDescriptor.colorAttachments[0].texture = texture;
         renderPassDescriptor.colorAttachments[0].loadAction = MTLLoadActionClear;
         renderPassDescriptor.colorAttachments[0].clearColor = MTLClearColorMake(0.0, 0.0, 0.0, 0.0);
         renderPassDescriptor.colorAttachments[0].storeAction = MTLStoreActionStore;
@@ -670,12 +700,6 @@ public:
     // Caller frees frame after we return
     virtual void renderFrame(AVFrame* frame) override
     { @autoreleasepool {
-        int drawableWidth, drawableHeight;
-        SDL_Metal_GetDrawableSize(m_Window, &drawableWidth, &drawableHeight);
-        if (drawableWidth <= 0 || drawableHeight <= 0) {
-            return;
-        }
-
         // Handle changes to the frame's colorspace from last time we rendered
         if (!updateColorSpaceForFrame(frame)) {
             // Trigger the main thread to recreate the decoder
@@ -685,19 +709,8 @@ public:
             return;
         }
 
-        // Handle changes to the video size or drawable size
-        if (!updateVideoRegionSizeForFrame(frame, drawableWidth, drawableHeight)) {
-            // Trigger the main thread to recreate the decoder
-            SDL_Event event;
-            event.type = SDL_RENDER_DEVICE_RESET;
-            SDL_PushEvent(&event);
-            return;
-        }
-
         // Start the display link if necessary
-        startDisplayLink();
-
-        if (hasDisplayLink()) {
+        if (startDisplayLink()) {
             // Move the buffers into a new AVFrame
             AVFrame* newFrame = av_frame_alloc();
             av_frame_move_ref(newFrame, frame);
@@ -762,7 +775,6 @@ public:
     { @autoreleasepool {
         int err;
 
-        m_Window = params->window;
         m_FrameRateRange = CAFrameRateRangeMake(params->frameRate, params->frameRate, params->frameRate);
 
         id<MTLDevice> device = getMetalDevice();
@@ -832,7 +844,7 @@ public:
         // NB: Test-only renderers may be created on a non-main thread, so
         // we don't want to touch the view hierarchy in that context.
         if (!params->testOnly) {
-            m_MetalView = SDL_Metal_CreateView(m_Window);
+            m_MetalView = SDL_Metal_CreateView(params->window);
             if (!m_MetalView) {
                 SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                              "SDL_Metal_CreateView() failed: %s",
@@ -917,20 +929,40 @@ public:
         return true;
     }
 
-    void startDisplayLink()
+    bool startDisplayLink()
     {
         if (@available(macOS 14, *)) {
-            if (m_MetalDisplayLink != nullptr || !m_MetalLayer.displaySyncEnabled || !isAppleSilicon()) {
-                return;
+            if (m_MetalDisplayLink != nullptr) {
+                return true;
+            }
+            if (!m_MetalLayer.displaySyncEnabled || !isAppleSilicon()) {
+                return false;
             }
 
-            m_DisplayLinkDelegate = [[DisplayLinkDelegate alloc] initWithRenderer:this];
-            m_MetalDisplayLink = [[CAMetalDisplayLink alloc] initWithMetalLayer:m_MetalLayer];
-            m_MetalDisplayLink.preferredFrameLatency = 1.0f;
-            m_MetalDisplayLink.preferredFrameRateRange = m_FrameRateRange;
-            m_MetalDisplayLink.delegate = m_DisplayLinkDelegate;
+            uint64_t generation = m_DisplayLinkGeneration + 1;
+            DisplayLinkDelegate* delegate = [[DisplayLinkDelegate alloc] initWithRenderer:this generation:generation];
+            CAMetalDisplayLink* displayLink = [[CAMetalDisplayLink alloc] initWithMetalLayer:m_MetalLayer];
+            if (delegate == nullptr || displayLink == nullptr) {
+                [displayLink release];
+                [delegate release];
+                return false;
+            }
+
+            displayLink.preferredFrameLatency = 1.0f;
+            displayLink.preferredFrameRateRange = m_FrameRateRange;
+            displayLink.delegate = delegate;
+
+            SDL_LockMutex(m_FrameLock);
+            m_DisplayLinkGeneration = generation;
+            SDL_UnlockMutex(m_FrameLock);
+
+            m_DisplayLinkDelegate = delegate;
+            m_MetalDisplayLink = displayLink;
             [m_MetalDisplayLink addToRunLoop:[NSRunLoop mainRunLoop] forMode:NSRunLoopCommonModes];
+            return true;
         }
+
+        return false;
     }
 
     void stopDisplayLink()
@@ -940,6 +972,25 @@ public:
                 return;
             }
 
+            // Invalidate the current generation and wake any waiting callback,
+            // then detach the delegate and wait for any in-flight callback to
+            // finish before invalidating the display link or mutating renderer
+            // resources.
+            SDL_LockMutex(m_FrameLock);
+            m_DisplayLinkGeneration++;
+            AVFrame* oldFrame = m_LatestUnrenderedFrame;
+            m_LatestUnrenderedFrame = nullptr;
+            SDL_CondBroadcast(m_FrameReady);
+            SDL_UnlockMutex(m_FrameLock);
+
+            [m_DisplayLinkDelegate detachRenderer];
+
+            SDL_LockMutex(m_FrameLock);
+            while (m_ActiveDisplayLinkCallbacks > 0) {
+                SDL_CondWait(m_DisplayLinkIdle, m_FrameLock);
+            }
+            SDL_UnlockMutex(m_FrameLock);
+
             [m_MetalDisplayLink invalidate];
             m_MetalDisplayLink.delegate = nullptr;
             [m_MetalDisplayLink release];
@@ -947,18 +998,9 @@ public:
 
             [m_DisplayLinkDelegate release];
             m_DisplayLinkDelegate = nullptr;
-        }
-    }
 
-    bool hasDisplayLink()
-    {
-        if (@available(macOS 14, *)) {
-            if (m_MetalDisplayLink != nullptr) {
-                return true;
-            }
+            av_frame_free(&oldFrame);
         }
-
-        return false;
     }
 
     int getDecoderColorspace() override
@@ -1027,36 +1069,64 @@ public:
         return unhandledStateFlags == 0;
     }
 
-    void renderLatestFrameOnDrawable(id<CAMetalDrawable> drawable, CFTimeInterval targetTimestamp)
+    API_AVAILABLE(macos(14.0))
+    void renderLatestFrameOnDrawable(uint64_t generation, CAMetalDisplayLinkUpdate* update)
     {
-        AVFrame* frame = nullptr;
-
         // Determine how long we can wait depending on how long our CAMetalDisplayLink
         // says we have until the next frame needs to be rendered. We will wait up to
         // half the per-frame interval for a new frame to become available.
-        int waitTimeMs = ((targetTimestamp - CACurrentMediaTime()) * 1000) / 2;
+        int waitTimeMs = ((update.targetTimestamp - CACurrentMediaTime()) * 1000) / 2;
         if (waitTimeMs < 0) {
             return;
         }
 
-        // Wait for a new frame to be ready
         SDL_LockMutex(m_FrameLock);
-        if (m_LatestUnrenderedFrame != nullptr || SDL_CondWaitTimeout(m_FrameReady, m_FrameLock, waitTimeMs) == 0) {
-            frame = m_LatestUnrenderedFrame;
-            m_LatestUnrenderedFrame = nullptr;
+        if (generation != m_DisplayLinkGeneration) {
+            SDL_UnlockMutex(m_FrameLock);
+            return;
         }
+
+        m_ActiveDisplayLinkCallbacks++;
+
+        // Wait for a new frame to be ready
+        if (m_LatestUnrenderedFrame == nullptr && waitTimeMs > 0) {
+            SDL_CondWaitTimeout(m_FrameReady, m_FrameLock, waitTimeMs);
+        }
+
+        bool hasFrame = (generation == m_DisplayLinkGeneration && m_LatestUnrenderedFrame != nullptr);
         SDL_UnlockMutex(m_FrameLock);
 
-        // Render a frame if we got one in time
-        if (frame != nullptr) {
-            renderFrameIntoDrawable(frame, drawable);
-            av_frame_free(&frame);
+        if (hasFrame) {
+            @autoreleasepool {
+                id<CAMetalDrawable> drawable = update.drawable;
+                id<MTLTexture> texture = drawable.texture;
+                if (texture.width > 0 && texture.height > 0) {
+                    AVFrame* frame = nullptr;
+                    SDL_LockMutex(m_FrameLock);
+                    if (generation == m_DisplayLinkGeneration && m_LatestUnrenderedFrame != nullptr) {
+                        frame = m_LatestUnrenderedFrame;
+                        m_LatestUnrenderedFrame = nullptr;
+                    }
+                    SDL_UnlockMutex(m_FrameLock);
+
+                    if (frame != nullptr) {
+                        renderFrameIntoDrawable(frame, drawable);
+                        av_frame_free(&frame);
+                    }
+                }
+            }
         }
+
+        SDL_LockMutex(m_FrameLock);
+        m_ActiveDisplayLinkCallbacks--;
+        if (m_ActiveDisplayLinkCallbacks == 0) {
+            SDL_CondBroadcast(m_DisplayLinkIdle);
+        }
+        SDL_UnlockMutex(m_FrameLock);
     }
 
 private:
     bool m_HwAccel;
-    SDL_Window* m_Window;
     AVBufferRef* m_HwContext;
     CAMetalLayer* m_MetalLayer;
     CAMetalDisplayLink* m_MetalDisplayLink API_AVAILABLE(macos(14.0));
@@ -1065,6 +1135,9 @@ private:
     AVFrame* m_LatestUnrenderedFrame;
     SDL_mutex* m_FrameLock;
     SDL_cond* m_FrameReady;
+    SDL_cond* m_DisplayLinkIdle;
+    uint64_t m_DisplayLinkGeneration;
+    int m_ActiveDisplayLinkCallbacks;
     CVMetalTextureCacheRef m_TextureCache;
     id<MTLBuffer> m_CscParamsBuffer;
     id<MTLBuffer> m_VideoVertexBuffer;
@@ -1089,20 +1162,30 @@ private:
 };
 
 @implementation DisplayLinkDelegate {
-    VTMetalRenderer* _renderer;
+    std::atomic<VTMetalRenderer*> _renderer;
+    uint64_t _generation;
 }
 
-- (id)initWithRenderer:(VTMetalRenderer *)renderer {
+- (id)initWithRenderer:(VTMetalRenderer *)renderer generation:(uint64_t)generation {
     self = [super init];
     if (self) {
-        _renderer = renderer;
+        _renderer.store(renderer, std::memory_order_relaxed);
+        _generation = generation;
     }
     return self;
 }
 
+- (void)detachRenderer {
+    _renderer.store(nullptr, std::memory_order_release);
+}
+
 - (void)metalDisplayLink:(CAMetalDisplayLink *)link
              needsUpdate:(CAMetalDisplayLinkUpdate *)update API_AVAILABLE(macos(14.0)) {
-    _renderer->renderLatestFrameOnDrawable(update.drawable, update.targetTimestamp);
+    Q_UNUSED(link);
+    VTMetalRenderer* renderer = _renderer.load(std::memory_order_acquire);
+    if (renderer != nullptr) {
+        renderer->renderLatestFrameOnDrawable(_generation, update);
+    }
 }
 
 @end
