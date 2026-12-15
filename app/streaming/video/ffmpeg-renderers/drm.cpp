@@ -562,41 +562,32 @@ bool DrmRenderer::initialize(PDECODER_PARAMETERS params)
         return DIRECT_RENDERING_INIT_FAILED;
     }
 
-    // Look for a connected connector and get the associated encoder
-    for (i = 0; i < resources->count_connectors && !m_Encoder.isValid(); i++) {
+    // Look for a connected connector with an active encoder and CRTC
+    for (i = 0; i < resources->count_connectors && !m_Crtc.isValid(); i++) {
         drmModeConnector* connector = drmModeGetConnector(m_DrmFd, resources->connectors[i]);
         if (connector != nullptr) {
-            if (connector->connection == DRM_MODE_CONNECTED && connector->count_modes > 0) {
-                m_Connector.load(m_DrmFd, resources->connectors[i], DRM_MODE_OBJECT_CONNECTOR);
-                m_Encoder.load(m_DrmFd, connector->encoder_id, DRM_MODE_OBJECT_ENCODER);
+            if (connector->connection == DRM_MODE_CONNECTED &&
+                    connector->count_modes > 0 &&
+                    connector->encoder_id != 0) {
+                drmModeEncoder* encoder = drmModeGetEncoder(m_DrmFd, connector->encoder_id);
+                if (encoder != nullptr) {
+                    if (encoder->crtc_id != 0) {
+                        m_Connector.load(m_DrmFd, resources->connectors[i], DRM_MODE_OBJECT_CONNECTOR);
+                        m_Encoder.load(m_DrmFd, connector->encoder_id, DRM_MODE_OBJECT_ENCODER);
+                        m_Crtc.load(m_DrmFd, encoder->crtc_id, DRM_MODE_OBJECT_CRTC);
+                    }
+
+                    drmModeFreeEncoder(encoder);
+                }
             }
 
             drmModeFreeConnector(connector);
         }
     }
 
-    if (!m_Encoder.isValid()) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "No connected displays found!");
-        drmModeFreeResources(resources);
-        return DIRECT_RENDERING_INIT_FAILED;
-    }
-
-    // Now find the CRTC from the encoder
-    for (i = 0; i < resources->count_encoders && !m_Crtc.isValid(); i++) {
-        drmModeEncoder* encoder = drmModeGetEncoder(m_DrmFd, resources->encoders[i]);
-        if (encoder != nullptr) {
-            if (encoder->encoder_id == m_Encoder.objectId()) {
-                m_Crtc.load(m_DrmFd, encoder->crtc_id, DRM_MODE_OBJECT_CRTC);
-            }
-
-            drmModeFreeEncoder(encoder);
-        }
-    }
-
     if (!m_Crtc.isValid()) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "DRM encoder not found!");
+                     "No connected displays found!");
         drmModeFreeResources(resources);
         return DIRECT_RENDERING_INIT_FAILED;
     }

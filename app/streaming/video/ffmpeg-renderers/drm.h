@@ -173,7 +173,7 @@ class DrmRenderer : public IFFmpegRenderer {
         }
 
         bool isValid() const {
-            return m_ObjectType != 0;
+            return m_ObjectId != 0;
         }
 
         void load(int fd, uint32_t objectId, uint32_t objectType) {
