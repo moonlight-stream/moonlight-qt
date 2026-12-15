@@ -1396,6 +1396,10 @@ Flickable {
                         }
 
                         function updatePref() {
+                            if (!captureSysKeysCheck.enabled) {
+                                return
+                            }
+
                             if (!enabled) {
                                 StreamingPreferences.captureSysKeysMode = StreamingPreferences.CSK_OFF
                             }
