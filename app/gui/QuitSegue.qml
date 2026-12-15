@@ -14,17 +14,22 @@ Item {
 
     function quitAppCompleted(error)
     {
-        // Display a failed dialog if we got an error
+        // Display a failed dialog if we got an error, and wait for it to close before popping
         if (error !== undefined) {
+            nextSession = null
+            stageSpinner.visible = false
             errorDialog.text = error
             errorDialog.open()
             console.error(error)
+            return
         }
 
         // If we're supposed to launch another game after this, do so now
-        if (error === undefined && nextSession !== null) {
+        if (nextSession !== null) {
+            var sessionToStart = nextSession
+            nextSession = null
             var component = Qt.createComponent("StreamSegue.qml")
-            stackView.replace(component, {"appName": nextAppName, "session": nextSession})
+            stackView.replace(component, {"appName": nextAppName, "session": sessionToStart})
         }
         else {
             // Exit this view
@@ -75,5 +80,8 @@ Item {
 
     ErrorMessageDialog {
         id: errorDialog
+        onClosed: {
+            stackView.pop()
+        }
     }
 }
