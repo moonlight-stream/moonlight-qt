@@ -59,8 +59,8 @@ static void lookupRealDrmFunctions() {
 
 // Pointers to the real implementations of these libc functions
 static pthread_once_t s_InitLibCFunctions = PTHREAD_ONCE_INIT;
-static fn_open_t *fn_open;
-static fn_open_t *fn_open64;
+static fn_open_t fn_open;
+static fn_open_t fn_open64;
 static typeof(close) *fn_close;
 
 static void lookupRealLibCFunctions() {
@@ -206,7 +206,7 @@ int drmModeAtomicCommit(int fd, drmModeAtomicReqPtr req,
 // hook this variant of open(), since that's what SDL uses. When we see
 // the open a FD for the same card as the Qt DRM master FD, we'll drop
 // master on the Qt FD to allow the new FD to have master.
-int openHook(fn_open_t *real_open, typeof(close) *real_close, const char *pathname, int flags, va_list va);
+int openHook(fn_open_t real_open, typeof(close) *real_close, const char *pathname, int flags, va_list va);
 
 int open(const char *pathname, int flags, ...)
 {
