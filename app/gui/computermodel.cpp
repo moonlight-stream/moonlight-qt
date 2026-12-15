@@ -144,6 +144,10 @@ void ComputerModel::deleteComputer(QString uuid)
         if (m_Computers[i]->uuid == uuid) {
             beginRemoveRows(QModelIndex(), i, i);
 
+            if (uuid == m_PairingComputerUuid) {
+                m_PairingComputerUuid.clear();
+            }
+
             // m_Computers[i] will be deleted by this call
             m_ComputerManager->deleteHost(m_Computers[i]);
 
@@ -227,11 +231,17 @@ void ComputerModel::pairComputer(int computerIndex, QString pin)
 {
     Q_ASSERT(computerIndex >= 0 && computerIndex < m_Computers.count());
 
+    m_PairingComputerUuid = m_Computers[computerIndex]->uuid;
     m_ComputerManager->pairHost(m_Computers[computerIndex], pin);
 }
 
-void ComputerModel::handlePairingCompleted(NvComputer*, QString error)
+void ComputerModel::handlePairingCompleted(NvComputer* computer, QString error)
 {
+    if (computer->uuid != m_PairingComputerUuid) {
+        return;
+    }
+
+    m_PairingComputerUuid.clear();
     emit pairingCompleted(error.isEmpty() ? QVariant() : error);
 }
 

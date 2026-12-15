@@ -61,4 +61,5 @@ private slots:
 private:
     QVector<NvComputer*> m_Computers;
     ComputerManager* m_ComputerManager;
+    QString m_PairingComputerUuid;
 };

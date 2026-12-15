@@ -46,6 +46,11 @@ CenteredGridView {
 
     function pairingComplete(error)
     {
+        // Ignore stale pairing completions if the dialog was already cancelled
+        if (!pairDialog.opened) {
+            return
+        }
+
         // Close the PIN dialog
         pairDialog.close()
 
