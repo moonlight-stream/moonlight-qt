@@ -62,10 +62,10 @@ bool VTBaseRenderer::checkDecoderCapabilities(id<MTLDevice> device, PDECODER_PAR
             return false;
         }
 
-        // HEVC Main10 requires more extensive checks because there's no
-        // simple API to check for Main10 hardware decoding, and if we don't
+        // 10-bit HEVC requires more extensive checks because there's no
+        // simple API to check for 10-bit hardware decoding, and if we don't
         // have it, we'll silently get software decoding with horrible performance.
-        if (params->videoFormat == VIDEO_FORMAT_H265_MAIN10) {
+        if (params->videoFormat & VIDEO_FORMAT_MASK_10BIT) {
             // Exclude all GPUs earlier than macOSGPUFamily2
             // https://developer.apple.com/documentation/metal/mtlfeatureset/mtlfeatureset_macos_gpufamily2_v1
             if ([device supportsFamily:MTLGPUFamilyMac2]) {
