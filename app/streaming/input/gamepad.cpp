@@ -84,6 +84,34 @@ static void releaseEmulatedMouseButtons(GamepadState* state)
     state->emulatedMouseButtons = 0;
 }
 
+static int getGamepadButtons(GamepadState* state)
+{
+    // Handle Select+PS as the clickpad button on PS4/5 controllers without a clickpad mapping
+    int buttons = state->buttons;
+    if (state->clickpadButtonEmulationEnabled) {
+        if (state->buttons == (BACK_FLAG | SPECIAL_FLAG)) {
+            buttons = TOUCHPAD_FLAG;
+            state->emulatedClickpadButtonDown = true;
+        }
+        else if (state->emulatedClickpadButtonDown) {
+            buttons &= ~TOUCHPAD_FLAG;
+            state->emulatedClickpadButtonDown = false;
+        }
+    }
+
+    return buttons;
+}
+
+static void mergeStick(short& x, short& y, short otherX, short otherY)
+{
+    // Compare squared deflection in 64-bit math to avoid overflow on -32768
+    // and avoid letting minor drift on one axis override larger deflection on the other.
+    if ((int64_t)x * x + (int64_t)y * y < (int64_t)otherX * otherX + (int64_t)otherY * otherY) {
+        x = otherX;
+        y = otherY;
+    }
+}
+
 void SdlInputHandler::sendGamepadState(GamepadState* state)
 {
     SDL_assert(m_GamepadMask == 0x1 || m_MultiController);
@@ -96,54 +124,31 @@ void SdlInputHandler::sendGamepadState(GamepadState* state)
     short rsX = 0;
     short rsY = 0;
 
-    if (state->mouseEmulationTimer == 0) {
-        // Handle Select+PS as the clickpad button on PS4/5 controllers without a clickpad mapping
-        buttons = state->buttons;
-        if (state->clickpadButtonEmulationEnabled) {
-            if (state->buttons == (BACK_FLAG | SPECIAL_FLAG)) {
-                buttons = TOUCHPAD_FLAG;
-                state->emulatedClickpadButtonDown = true;
-            }
-            else if (state->emulatedClickpadButtonDown) {
-                buttons &= ~TOUCHPAD_FLAG;
-                state->emulatedClickpadButtonDown = false;
-            }
+    if (m_MultiController) {
+        if (state->mouseEmulationTimer == 0) {
+            buttons = getGamepadButtons(state);
+            lt = state->lt;
+            rt = state->rt;
+            lsX = state->lsX;
+            lsY = state->lsY;
+            rsX = state->rsX;
+            rsY = state->rsY;
         }
-
-        lt = state->lt;
-        rt = state->rt;
-        lsX = state->lsX;
-        lsY = state->lsY;
-        rsX = state->rsX;
-        rsY = state->rsY;
     }
-
-    // When in single controller mode, merge all gamepad state together
-    if (!m_MultiController) {
+    else {
+        // When in single controller mode, merge all active gamepad state together
         for (int i = 0; i < MAX_GAMEPADS; i++) {
-            if (m_GamepadState[i].mouseEmulationTimer != 0) {
+            GamepadState* other = &m_GamepadState[i];
+            if (other->controller == nullptr || other->mouseEmulationTimer != 0) {
                 continue;
             }
 
-            if (m_GamepadState[i].index == state->index) {
-                buttons |= m_GamepadState[i].buttons;
-                if (lt < m_GamepadState[i].lt) {
-                    lt = m_GamepadState[i].lt;
-                }
-                if (rt < m_GamepadState[i].rt) {
-                    rt = m_GamepadState[i].rt;
-                }
-
-                // We use abs() here instead of qAbs() for get proper integer promotion to
-                // correctly handle abs(-32768), which is not representable in a short.
-                if (abs(lsX) < abs(m_GamepadState[i].lsX) || abs(lsY) < abs(m_GamepadState[i].lsY)) {
-                    lsX = m_GamepadState[i].lsX;
-                    lsY = m_GamepadState[i].lsY;
-                }
-                if (abs(rsX) < abs(m_GamepadState[i].rsX) || abs(rsY) < abs(m_GamepadState[i].rsY)) {
-                    rsX = m_GamepadState[i].rsX;
-                    rsY = m_GamepadState[i].rsY;
-                }
+            if (other->index == state->index) {
+                buttons |= getGamepadButtons(other);
+                lt = qMax(lt, other->lt);
+                rt = qMax(rt, other->rt);
+                mergeStick(lsX, lsY, other->lsX, other->lsY);
+                mergeStick(rsX, rsY, other->rsX, other->rsY);
             }
         }
     }
