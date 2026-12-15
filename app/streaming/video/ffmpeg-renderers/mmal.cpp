@@ -91,7 +91,7 @@ void MmalRenderer::updateDisplayRegion()
 {
     MMAL_STATUS_T status;
     int currentPosX, currentPosY;
-    MMAL_DISPLAYREGION_T dr;
+    MMAL_DISPLAYREGION_T dr = {};
 
     dr.hdr.id = MMAL_PARAMETER_DISPLAYREGION;
     dr.hdr.size = sizeof(MMAL_DISPLAYREGION_T);
