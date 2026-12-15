@@ -209,6 +209,7 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
             break;
         }
         case SDL_CONTROLLERDEVICEADDED:
+        {
             SDL_GameController* gc = SDL_GameControllerOpen(event.cdevice.which);
             if (gc != nullptr) {
                 // SDL_CONTROLLERDEVICEADDED can be reported multiple times for the same
@@ -224,6 +225,27 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                 }
             }
             break;
+        }
+        case SDL_CONTROLLERDEVICEREMOVED:
+        {
+            for (auto it = m_ActiveButtonKeys.begin(); it != m_ActiveButtonKeys.end();) {
+                if (it.key().first == event.cdevice.which) {
+                    Qt::Key key = it.value().first;
+                    Qt::KeyboardModifiers modifiers = it.value().second;
+                    it = m_ActiveButtonKeys.erase(it);
+                    sendKey(QEvent::Type::KeyRelease, key, modifiers);
+                }
+                else {
+                    ++it;
+                }
+            }
+
+            SDL_GameController* gc = SDL_GameControllerFromInstanceID(event.cdevice.which);
+            if (gc != nullptr && m_Gamepads.removeOne(gc)) {
+                SDL_GameControllerClose(gc);
+            }
+            break;
+        }
         }
     }
 
