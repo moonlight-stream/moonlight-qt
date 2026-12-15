@@ -2,6 +2,8 @@
 
 #include "computermanager.h"
 #include <QDir>
+#include <QPair>
+#include <QSet>
 #include <QThreadPool>
 #include <QUrl>
 
@@ -40,4 +42,5 @@ private:
 
     QDir m_BoxArtDir;
     QThreadPool m_ThreadPool;
+    QSet<QPair<QString, int>> m_PendingFetches;
 };

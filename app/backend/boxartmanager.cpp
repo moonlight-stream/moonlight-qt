@@ -80,9 +80,13 @@ QUrl BoxArtManager::loadBoxArt(QSharedPointer<NvComputer> computer, NvApp& app)
     }
 
     // If we get here, we need to fetch asynchronously.
-    // Kick off a worker on our thread pool to do just that.
-    NetworkBoxArtLoadTask* netLoadTask = new NetworkBoxArtLoadTask(this, computer, app);
-    m_ThreadPool.start(netLoadTask);
+    // Deduplicate concurrent network fetches for the same host and app.
+    QPair<QString, int> fetchKey(computer->uuid, app.id);
+    if (!m_PendingFetches.contains(fetchKey)) {
+        m_PendingFetches.insert(fetchKey);
+        NetworkBoxArtLoadTask* netLoadTask = new NetworkBoxArtLoadTask(this, computer, app);
+        m_ThreadPool.start(netLoadTask);
+    }
 
     // Return the placeholder then we can notify the caller
     // later when the real image is ready.
@@ -101,6 +105,8 @@ void BoxArtManager::deleteBoxArt(QSharedPointer<NvComputer> computer)
 
 void BoxArtManager::handleBoxArtLoadComplete(QSharedPointer<NvComputer> computer, NvApp app, QUrl image)
 {
+    m_PendingFetches.remove(qMakePair(computer->uuid, app.id));
+
     if (!image.isEmpty()) {
         emit boxArtLoadComplete(computer, app, image);
     }
