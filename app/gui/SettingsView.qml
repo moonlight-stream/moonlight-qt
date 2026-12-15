@@ -346,8 +346,8 @@ Flickable {
                                     return
                                 }
 
-                                var width = widthField.text ? widthField.text : widthField.placeholderText
-                                var height = heightField.text ? heightField.text : heightField.placeholderText
+                                var width = widthField.text ? Number.fromLocaleString(Qt.locale(), widthField.text).toString() : widthField.placeholderText
+                                var height = heightField.text ? Number.fromLocaleString(Qt.locale(), heightField.text).toString() : heightField.placeholderText
 
                                 // Find and update the custom entry
                                 for (var i = 0; i < resolutionListModel.count; i++) {
@@ -497,7 +497,7 @@ Flickable {
                                     return
                                 }
 
-                                var fps = fpsField.text ? fpsField.text : fpsField.placeholderText
+                                var fps = fpsField.text ? Number.fromLocaleString(Qt.locale(), fpsField.text).toString() : fpsField.placeholderText
 
                                 // Find and update the custom entry
                                 for (var i = 0; i < fpsListModel.count; i++) {
