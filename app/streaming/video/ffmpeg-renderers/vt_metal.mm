@@ -35,6 +35,8 @@ struct ParamBuffer
     CscParams cscParams;
     simd_half2 chromaOffset;
     simd_half1 bitnessScaleFactor;
+    simd_float2 lumaTexMax;
+    simd_float2 chromaTexMax;
 };
 
 struct Vertex
@@ -80,8 +82,14 @@ public:
           m_MetalView(nullptr),
           m_LastFrameWidth(-1),
           m_LastFrameHeight(-1),
+          m_LastTextureWidth(-1),
+          m_LastTextureHeight(-1),
           m_LastDrawableWidth(-1),
-          m_LastDrawableHeight(-1)
+          m_LastDrawableHeight(-1),
+          m_LastCscLumaTexWidth(-1),
+          m_LastCscLumaTexHeight(-1),
+          m_LastCscChromaTexWidth(-1),
+          m_LastCscChromaTexHeight(-1)
     {
     }
 
@@ -142,14 +150,52 @@ public:
         }
     }}
 
-    bool updateVideoRegionSizeForFrame(AVFrame* frame)
+    bool getFrameTextureDimensions(AVFrame* frame,
+                                   int& lumaWidth, int& lumaHeight,
+                                   int& chromaWidth, int& chromaHeight)
     {
-        int drawableWidth, drawableHeight;
-        SDL_Metal_GetDrawableSize(m_Window, &drawableWidth, &drawableHeight);
+        if (frame->width <= 0 || frame->height <= 0) {
+            return false;
+        }
+
+        if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
+            CVPixelBufferRef pixBuf = (CVPixelBufferRef)frame->data[3];
+            if (!pixBuf || CVPixelBufferGetPlaneCount(pixBuf) < 2) {
+                return false;
+            }
+
+            lumaWidth = (int)CVPixelBufferGetWidthOfPlane(pixBuf, 0);
+            lumaHeight = (int)CVPixelBufferGetHeightOfPlane(pixBuf, 0);
+            chromaWidth = (int)CVPixelBufferGetWidthOfPlane(pixBuf, 1);
+            chromaHeight = (int)CVPixelBufferGetHeightOfPlane(pixBuf, 1);
+        }
+        else {
+            const AVPixFmtDescriptor* formatDesc = av_pix_fmt_desc_get((AVPixelFormat)frame->format);
+            if (!formatDesc) {
+                SDL_assert(formatDesc);
+                return false;
+            }
+
+            lumaWidth = frame->width;
+            lumaHeight = frame->height;
+            chromaWidth = AV_CEIL_RSHIFT(frame->width, formatDesc->log2_chroma_w);
+            chromaHeight = AV_CEIL_RSHIFT(frame->height, formatDesc->log2_chroma_h);
+        }
+
+        return lumaWidth > 0 && lumaHeight > 0 && chromaWidth > 0 && chromaHeight > 0;
+    }
+
+    bool updateVideoRegionSizeForFrame(AVFrame* frame, int drawableWidth, int drawableHeight)
+    {
+        int textureWidth, textureHeight, chromaWidth, chromaHeight;
+        if (!getFrameTextureDimensions(frame, textureWidth, textureHeight, chromaWidth, chromaHeight)) {
+            return false;
+        }
 
         // Check if anything has changed since the last vertex buffer upload
         if (m_VideoVertexBuffer &&
                 frame->width == m_LastFrameWidth && frame->height == m_LastFrameHeight &&
+                textureWidth == m_LastTextureWidth && textureHeight == m_LastTextureHeight &&
                 drawableWidth == m_LastDrawableWidth && drawableHeight == m_LastDrawableHeight) {
             // Nothing to do
             return true;
@@ -169,12 +215,16 @@ public:
         SDL_FRect renderRect;
         StreamUtils::screenSpaceToNormalizedDeviceCoords(&dst, &renderRect, drawableWidth, drawableHeight);
 
+        // Don't sample from the alignment padding area
+        float uMax = qMin(1.0f, (float)frame->width / textureWidth);
+        float vMax = qMin(1.0f, (float)frame->height / textureHeight);
+
         Vertex verts[] =
         {
-            { { renderRect.x, renderRect.y, 0.0f, 1.0f }, { 0.0f, 1.0f } },
-            { { renderRect.x, renderRect.y+renderRect.h, 0.0f, 1.0f }, { 0.0f, 0} },
-            { { renderRect.x+renderRect.w, renderRect.y, 0.0f, 1.0f }, { 1.0f, 1.0f} },
-            { { renderRect.x+renderRect.w, renderRect.y+renderRect.h, 0.0f, 1.0f }, { 1.0f, 0} },
+            { { renderRect.x, renderRect.y, 0.0f, 1.0f }, { 0.0f, vMax } },
+            { { renderRect.x, renderRect.y+renderRect.h, 0.0f, 1.0f }, { 0.0f, 0.0f } },
+            { { renderRect.x+renderRect.w, renderRect.y, 0.0f, 1.0f }, { uMax, vMax } },
+            { { renderRect.x+renderRect.w, renderRect.y+renderRect.h, 0.0f, 1.0f }, { uMax, 0.0f } },
         };
 
         [m_VideoVertexBuffer release];
@@ -188,6 +238,8 @@ public:
 
         m_LastFrameWidth = frame->width;
         m_LastFrameHeight = frame->height;
+        m_LastTextureWidth = textureWidth;
+        m_LastTextureHeight = textureHeight;
         m_LastDrawableWidth = drawableWidth;
         m_LastDrawableHeight = drawableHeight;
 
@@ -227,7 +279,14 @@ public:
 
     bool updateColorSpaceForFrame(AVFrame* frame)
     {
-        if (!hasFrameFormatChanged(frame) && !m_HdrMetadataChanged) {
+        int lumaTexWidth, lumaTexHeight, chromaTexWidth, chromaTexHeight;
+        if (!getFrameTextureDimensions(frame, lumaTexWidth, lumaTexHeight, chromaTexWidth, chromaTexHeight)) {
+            return false;
+        }
+
+        if (!hasFrameFormatChanged(frame) && !m_HdrMetadataChanged &&
+                lumaTexWidth == m_LastCscLumaTexWidth && lumaTexHeight == m_LastCscLumaTexHeight &&
+                chromaTexWidth == m_LastCscChromaTexWidth && chromaTexHeight == m_LastCscChromaTexHeight) {
             return true;
         }
 
@@ -287,6 +346,20 @@ public:
 
         paramBuffer.bitnessScaleFactor = getBitnessScaleFactor(frame);
 
+        const AVPixFmtDescriptor* formatDesc = av_pix_fmt_desc_get(getFrameSwPixelFormat(frame));
+        SDL_assert(formatDesc);
+        int chromaFrameWidth = formatDesc ? AV_CEIL_RSHIFT(frame->width, formatDesc->log2_chroma_w) : frame->width;
+        int chromaFrameHeight = formatDesc ? AV_CEIL_RSHIFT(frame->height, formatDesc->log2_chroma_h) : frame->height;
+
+        // Clamp texture coordinates to the last valid texel center when padded
+        // so linear filtering and chroma cositing offsets don't sample alignment padding
+        paramBuffer.lumaTexMax = simd_make_float2(
+            frame->width < lumaTexWidth ? ((float)frame->width - 0.5f) / lumaTexWidth : 1.0f,
+            frame->height < lumaTexHeight ? ((float)frame->height - 0.5f) / lumaTexHeight : 1.0f);
+        paramBuffer.chromaTexMax = simd_make_float2(
+            chromaFrameWidth < chromaTexWidth ? ((float)chromaFrameWidth - 0.5f) / chromaTexWidth : 1.0f,
+            chromaFrameHeight < chromaTexHeight ? ((float)chromaFrameHeight - 0.5f) / chromaTexHeight : 1.0f);
+
         // The CAMetalLayer retains the CGColorSpace
         CGColorSpaceRelease(newColorSpace);
 
@@ -334,6 +407,10 @@ public:
             return false;
         }
 
+        m_LastCscLumaTexWidth = lumaTexWidth;
+        m_LastCscLumaTexHeight = lumaTexHeight;
+        m_LastCscChromaTexWidth = chromaTexWidth;
+        m_LastCscChromaTexHeight = chromaTexHeight;
         m_HdrMetadataChanged = false;
         return true;
     }
@@ -588,6 +665,12 @@ public:
     // Caller frees frame after we return
     virtual void renderFrame(AVFrame* frame) override
     { @autoreleasepool {
+        int drawableWidth, drawableHeight;
+        SDL_Metal_GetDrawableSize(m_Window, &drawableWidth, &drawableHeight);
+        if (drawableWidth <= 0 || drawableHeight <= 0) {
+            return;
+        }
+
         // Handle changes to the frame's colorspace from last time we rendered
         if (!updateColorSpaceForFrame(frame)) {
             // Trigger the main thread to recreate the decoder
@@ -598,7 +681,7 @@ public:
         }
 
         // Handle changes to the video size or drawable size
-        if (!updateVideoRegionSizeForFrame(frame)) {
+        if (!updateVideoRegionSizeForFrame(frame, drawableWidth, drawableHeight)) {
             // Trigger the main thread to recreate the decoder
             SDL_Event event;
             event.type = SDL_RENDER_DEVICE_RESET;
@@ -990,8 +1073,14 @@ private:
     SDL_MetalView m_MetalView;
     int m_LastFrameWidth;
     int m_LastFrameHeight;
+    int m_LastTextureWidth;
+    int m_LastTextureHeight;
     int m_LastDrawableWidth;
     int m_LastDrawableHeight;
+    int m_LastCscLumaTexWidth;
+    int m_LastCscLumaTexHeight;
+    int m_LastCscChromaTexWidth;
+    int m_LastCscChromaTexHeight;
 };
 
 @implementation DisplayLinkDelegate {

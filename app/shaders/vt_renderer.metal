@@ -13,6 +13,8 @@ struct CscParams
     half3 offsets;
     half2 chromaOffset;
     half bitnessScaleFactor;
+    float2 lumaTexMax;
+    float2 chromaTexMax;
 };
 
 constexpr sampler s(coord::normalized, address::clamp_to_edge, filter::linear);
@@ -29,8 +31,9 @@ fragment half4 ps_draw_biplanar(Vertex v [[ stage_in ]],
 {
     float2 chromaOffset = float2(cscParams.chromaOffset) / float2(luminancePlane.get_width(),
                                                                   luminancePlane.get_height());
-    half3 yuv = half3(luminancePlane.sample(s, v.texCoords).r,
-                      chrominancePlane.sample(s, v.texCoords + chromaOffset).rg);
+    // Clamp texcoords to the last valid texel center to avoid sampling alignment padding
+    half3 yuv = half3(luminancePlane.sample(s, min(v.texCoords, cscParams.lumaTexMax)).r,
+                      chrominancePlane.sample(s, min(v.texCoords + chromaOffset, cscParams.chromaTexMax)).rg);
     yuv *= cscParams.bitnessScaleFactor;
     yuv -= cscParams.offsets;
 
@@ -45,9 +48,10 @@ fragment half4 ps_draw_triplanar(Vertex v [[ stage_in ]],
 {
     float2 chromaOffset = float2(cscParams.chromaOffset) / float2(luminancePlane.get_width(),
                                                                   luminancePlane.get_height());
-    half3 yuv = half3(luminancePlane.sample(s, v.texCoords).r,
-                      chrominancePlaneU.sample(s, v.texCoords + chromaOffset).r,
-                      chrominancePlaneV.sample(s, v.texCoords + chromaOffset).r);
+    float2 chromaTexCoords = min(v.texCoords + chromaOffset, cscParams.chromaTexMax);
+    half3 yuv = half3(luminancePlane.sample(s, min(v.texCoords, cscParams.lumaTexMax)).r,
+                      chrominancePlaneU.sample(s, chromaTexCoords).r,
+                      chrominancePlaneV.sample(s, chromaTexCoords).r);
     yuv *= cscParams.bitnessScaleFactor;
     yuv -= cscParams.offsets;
 
