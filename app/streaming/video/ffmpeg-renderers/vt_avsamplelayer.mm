@@ -41,7 +41,6 @@ public:
           m_FormatDesc(nullptr),
           m_StreamView(nullptr),
           m_DisplayLink(nullptr),
-          m_LastColorSpace(-1),
           m_ColorSpace(nullptr),
           m_VsyncMutex(nullptr),
           m_VsyncPassed(nullptr)
@@ -221,16 +220,15 @@ public:
         // these attachments for consistent behavior.
         CVBufferRemoveAttachment(pixBuf, kCVImageBufferPixelAspectRatioKey);
 
-        // Reset m_ColorSpace if the colorspace changes. This can happen when
-        // a game enters HDR mode (Rec 601 -> Rec 2020).
-        int colorspace = getFrameColorspace(frame);
-        if (colorspace != m_LastColorSpace) {
+        // Reset m_ColorSpace if the frame format changes. This can happen when
+        // a game enters or exits HDR mode (Rec 601 -> Rec 2020 or Rec 2020 SDR <-> PQ).
+        if (hasFrameFormatChanged(frame)) {
             if (m_ColorSpace != nullptr) {
                 CGColorSpaceRelease(m_ColorSpace);
                 m_ColorSpace = nullptr;
             }
 
-            switch (colorspace) {
+            switch (getFrameColorspace(frame)) {
             case COLORSPACE_REC_709:
                 m_ColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceITUR_709);
                 break;
@@ -247,8 +245,6 @@ public:
                 m_ColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
                 break;
             }
-
-            m_LastColorSpace = colorspace;
         }
 
         if (m_ColorSpace != nullptr) {
@@ -490,7 +486,6 @@ private:
     dispatch_block_t m_OverlayUpdateBlocks[Overlay::OverlayMax];
     NSTextField* m_OverlayTextFields[Overlay::OverlayMax];
     CVDisplayLinkRef m_DisplayLink;
-    int m_LastColorSpace;
     CGColorSpaceRef m_ColorSpace;
     SDL_mutex* m_VsyncMutex;
     SDL_cond* m_VsyncPassed;
