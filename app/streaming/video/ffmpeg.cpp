@@ -1792,6 +1792,7 @@ void FFmpegVideoDecoder::writeBuffer(PLENTRY entry, int& offset)
 #endif
         {
             stream->sps->num_ref_frames = 1;
+            stream->sps->vui_parameters_present_flag = 1;
             stream->sps->vui.max_dec_frame_buffering = 1;
 
             // NVENC doesn't seem to add bitstream restrictions anymore (591.59),
