@@ -57,9 +57,9 @@ QString NvAddress::toString() const
     }
 
     if (QHostAddress(m_Address).protocol() == QAbstractSocket::IPv6Protocol) {
-        return QString("[%1]:%2").arg(m_Address).arg(m_Port);
+        return QString("[%1]:%2").arg(m_Address, QString::number(m_Port));
     }
     else {
-        return QString("%1:%2").arg(m_Address).arg(m_Port);
+        return QString("%1:%2").arg(m_Address, QString::number(m_Port));
     }
 }
