@@ -464,6 +464,10 @@ Exit:
         *adapterNotFound = !adapter;
     }
     if (!success) {
+        m_DecodeD2RFence.Reset();
+        m_RenderD2RFence.Reset();
+        m_DecodeR2DFence.Reset();
+        m_RenderR2DFence.Reset();
         m_RenderDeviceContext.Reset();
         m_RenderDevice.Reset();
         m_DecodeDeviceContext.Reset();
