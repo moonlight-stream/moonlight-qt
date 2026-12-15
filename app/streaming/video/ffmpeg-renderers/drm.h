@@ -633,15 +633,15 @@ class DrmRenderer : public IFFmpegRenderer {
                     }
                 }
 
+                if (!m_AtomicReq) {
+                    // Nothing to apply
+                    return true;
+                }
+
                 // Take ownership of the current atomic request to commit it and
                 // allow other threads to queue up changes for the next one.
                 std::swap(req, m_AtomicReq);
                 std::swap(pendingBuffers, m_PlaneBuffers);
-            }
-
-            if (!req) {
-                // Nothing to apply
-                return true;
             }
 
             // Try an async flip if requested
