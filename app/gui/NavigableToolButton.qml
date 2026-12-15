@@ -19,12 +19,18 @@ ToolButton {
     // from the default because we use larger than normal icons for TV readability.
     Layout.preferredHeight: parent.height
 
+    function activate() {
+        if (visible && enabled) {
+            clicked()
+        }
+    }
+
     Keys.onReturnPressed: {
-        clicked()
+        activate()
     }
 
     Keys.onEnterPressed: {
-        clicked()
+        activate()
     }
 
     Keys.onRightPressed: {
