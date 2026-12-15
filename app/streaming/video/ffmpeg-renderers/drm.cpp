@@ -62,6 +62,7 @@ extern "C" {
     (fourcc_mod_get_vendor(modifier) == DRM_FORMAT_MOD_VENDOR_## vendor)
 #endif
 
+#include <errno.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <string.h>
@@ -1868,12 +1869,15 @@ bool DrmRenderer::addFbForFrame(AVFrame *frame, uint32_t* newFbId, bool testMode
 
         StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
 
-        // Temporarily take DRM master if we dropped it after initialization
+        // Temporarily take DRM master if we don't currently hold it
+        bool acquiredMaster = false;
         if (!m_DrmStateModified) {
 #ifdef HAVE_DRM_MASTER_HOOKS
             lockDrmMaster();
 #endif
-            drmSetMaster(m_DrmFd);
+            if (drmAuthMagic(m_DrmFd, 0) == -EACCES) {
+                acquiredMaster = drmSetMaster(m_DrmFd) == 0;
+            }
         }
         bool testResult = m_PropSetter.testPlane(m_VideoPlane,
                                                  m_Crtc.objectId(),
@@ -1884,7 +1888,9 @@ bool DrmRenderer::addFbForFrame(AVFrame *frame, uint32_t* newFbId, bool testMode
                                                  frame->width << 16,
                                                  frame->height << 16);
         if (!m_DrmStateModified) {
-            drmDropMaster(m_DrmFd);
+            if (acquiredMaster) {
+                drmDropMaster(m_DrmFd);
+            }
 #ifdef HAVE_DRM_MASTER_HOOKS
             unlockDrmMaster();
 #endif
