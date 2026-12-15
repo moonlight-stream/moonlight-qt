@@ -2154,6 +2154,9 @@ void Session::exec()
                 m_InputHandler->setAdaptiveTriggers((uint16_t)(uintptr_t)event.user.data1,
                                                     (DualSenseOutputReport *)event.user.data2);
                 break;
+            case SDL_CODE_MOUSE_EMULATION_TICK:
+                m_InputHandler->handleMouseEmulationTick((int)(uintptr_t)event.user.data1);
+                break;
             default:
                 SDL_assert(false);
             }

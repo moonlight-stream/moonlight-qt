@@ -160,7 +160,26 @@ void SdlInputHandler::sendGamepadBatteryState(GamepadState* state, SDL_JoystickP
 
 Uint32 SdlInputHandler::mouseEmulationTimerCallback(Uint32 interval, void *param)
 {
-    auto gamepad = reinterpret_cast<GamepadState*>(param);
+    // Push an event to the main thread to avoid racing with GamepadState updates or teardown
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_MOUSE_EMULATION_TICK;
+    event.user.data1 = param;
+    SDL_PushEvent(&event);
+
+    return interval;
+}
+
+void SdlInputHandler::handleMouseEmulationTick(int slot)
+{
+    if (slot < 0 || slot >= MAX_GAMEPADS) {
+        return;
+    }
+
+    GamepadState* gamepad = &m_GamepadState[slot];
+    if (gamepad->controller == nullptr || gamepad->mouseEmulationTimer == 0) {
+        return;
+    }
 
     int rawX;
     int rawY;
@@ -189,8 +208,6 @@ Uint32 SdlInputHandler::mouseEmulationTimerCallback(Uint32 interval, void *param
     if (deltaX != 0 || deltaY != 0) {
         LiSendMouseMoveEvent((short)deltaX, (short)deltaY);
     }
-
-    return interval;
 }
 
 static void updateAnalogStickAxis(short& value, short newValue, bool& dirty)
@@ -364,7 +381,8 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
                     // Send the start button up event to the host, since we won't do it below
                     sendGamepadState(state);
 
-                    state->mouseEmulationTimer = SDL_AddTimer(MOUSE_EMULATION_POLLING_INTERVAL, SdlInputHandler::mouseEmulationTimerCallback, state);
+                    void* slotParam = (void*)(uintptr_t)(state - m_GamepadState);
+                    state->mouseEmulationTimer = SDL_AddTimer(MOUSE_EMULATION_POLLING_INTERVAL, SdlInputHandler::mouseEmulationTimerCallback, slotParam);
 
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "Mouse emulation active");
