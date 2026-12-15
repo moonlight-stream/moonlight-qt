@@ -4,6 +4,7 @@
 #include <QFile>
 #include <QImage>
 #include <QRunnable>
+#include <QSaveFile>
 
 BoxArtManager::BoxArtManager(QObject *parent) :
     QObject(parent),
@@ -115,14 +116,11 @@ QUrl BoxArtManager::loadBoxArtFromNetwork(NvComputer* computer, int appId)
         image = http.getBoxArt(appId);
     } catch (...) {}
 
-    // Cache the box art on disk if it loaded
+    // Cache the box art on disk atomically if it loaded
     if (!image.isNull()) {
-        if (image.save(cachePath)) {
+        QSaveFile saveFile(cachePath);
+        if (saveFile.open(QIODevice::WriteOnly) && image.save(&saveFile, "PNG") && saveFile.commit()) {
             return QUrl::fromLocalFile(cachePath);
-        }
-        else {
-            // A failed save() may leave a zero byte file. Make sure that's removed.
-            QFile(cachePath).remove();
         }
     }
 
