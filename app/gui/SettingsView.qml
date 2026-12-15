@@ -735,39 +735,6 @@ Flickable {
                 }
 
                 AutoResizingComboBox {
-                    function createModel() {
-                        var model = Qt.createQmlObject('import QtQuick 2.0; ListModel {}', parent, '')
-
-                        model.append({
-                                         text: qsTr("Fullscreen"),
-                                         val: StreamingPreferences.WM_FULLSCREEN
-                                     })
-
-                        model.append({
-                                         text: qsTr("Borderless windowed"),
-                                         val: StreamingPreferences.WM_FULLSCREEN_DESKTOP
-                                     })
-
-                        model.append({
-                                         text: qsTr("Windowed"),
-                                         val: StreamingPreferences.WM_WINDOWED
-                                     })
-
-
-                        // Set the recommended option based on the OS
-                        for (var i = 0; i < model.count; i++) {
-                            var thisWm = model.get(i).val;
-                            if (thisWm === StreamingPreferences.recommendedFullScreenMode) {
-                                model.get(i).text += " " + qsTr("(Recommended)")
-                                model.move(i, 0, 1)
-                                break
-                            }
-                        }
-
-                        return model
-                    }
-
-
                     // This is used on initialization and upon retranslation
                     function reinitialize() {
                         if (!visible) {
@@ -775,13 +742,38 @@ Flickable {
                             return
                         }
 
-                        model = createModel()
+                        windowModeListModel.clear()
+                        windowModeListModel.append({
+                                                       text: qsTr("Fullscreen"),
+                                                       val: StreamingPreferences.WM_FULLSCREEN
+                                                   })
+
+                        windowModeListModel.append({
+                                                       text: qsTr("Borderless windowed"),
+                                                       val: StreamingPreferences.WM_FULLSCREEN_DESKTOP
+                                                   })
+
+                        windowModeListModel.append({
+                                                       text: qsTr("Windowed"),
+                                                       val: StreamingPreferences.WM_WINDOWED
+                                                   })
+
+                        // Set the recommended option based on the OS
+                        for (var i = 0; i < windowModeListModel.count; i++) {
+                            var thisWm = windowModeListModel.get(i).val;
+                            if (thisWm === StreamingPreferences.recommendedFullScreenMode) {
+                                windowModeListModel.get(i).text += " " + qsTr("(Recommended)")
+                                windowModeListModel.move(i, 0, 1)
+                                break
+                            }
+                        }
+
                         currentIndex = 0
 
                         // Set the current value based on the saved preferences
                         var savedWm = StreamingPreferences.windowMode
-                        for (var i = 0; i < model.count; i++) {
-                             var thisWm = model.get(i).val;
+                        for (i = 0; i < windowModeListModel.count; i++) {
+                             thisWm = windowModeListModel.get(i).val;
                              if (savedWm === thisWm) {
                                  currentIndex = i
                                  break
@@ -801,8 +793,11 @@ Flickable {
                     enabled: !SystemProperties.rendererAlwaysFullScreen
                     hoverEnabled: true
                     textRole: "text"
+                    model: ListModel {
+                        id: windowModeListModel
+                    }
                     onActivated: {
-                        StreamingPreferences.windowMode = model.get(currentIndex).val
+                        StreamingPreferences.windowMode = windowModeListModel.get(currentIndex).val
                     }
 
                     ToolTip.delay: 1000
