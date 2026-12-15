@@ -14,12 +14,11 @@ Item {
 
     function onSessionCreated(appName, session) {
         var component = Qt.createComponent("StreamSegue.qml")
-        var segue = component.createObject(stackView, {
+        stackView.push(component, {
             "appName": appName,
             "session": session,
             "quitAfter": true
         })
-        stackView.push(segue)
     }
 
     function onLaunchFailed(message) {
