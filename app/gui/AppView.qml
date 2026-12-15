@@ -9,7 +9,6 @@ import SdlGamepadKeyNavigation 1.0
 CenteredGridView {
     property string computerUuid
     property AppModel appModel : createModel()
-    property bool activated
     property bool showHiddenGames
     property bool showGames
 
@@ -35,7 +34,6 @@ CenteredGridView {
 
     StackView.onActivated: {
         appModel.computerLost.connect(computerLost)
-        activated = true
 
         // Highlight the first item if a gamepad is connected
         if (currentIndex === -1 && SdlGamepadKeyNavigation.getConnectedGamepads() > 0) {
@@ -58,7 +56,6 @@ CenteredGridView {
 
     StackView.onDeactivating: {
         appModel.computerLost.disconnect(computerLost)
-        activated = false
     }
 
     function createModel()
@@ -205,6 +202,10 @@ CenteredGridView {
 
         function launchOrResumeSelectedApp(quitExistingApp)
         {
+            if (appGrid.StackView.status !== StackView.Active) {
+                return
+            }
+
             var runningId = appModel.getRunningAppId()
             if (runningId !== 0 && runningId !== model.appid) {
                 if (quitExistingApp) {
@@ -283,6 +284,10 @@ CenteredGridView {
         }
 
         function doQuitGame() {
+            if (appGrid.StackView.status !== StackView.Active) {
+                return
+            }
+
             quitAppDialog.appName = appModel.getRunningAppName()
             quitAppDialog.segueToStream = false
             quitAppDialog.open()

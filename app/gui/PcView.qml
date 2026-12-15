@@ -186,6 +186,10 @@ CenteredGridView {
                 NavigableMenuItem {
                     text: qsTr("View All Apps")
                     onTriggered: {
+                        if (pcGrid.StackView.status !== StackView.Active) {
+                            return
+                        }
+
                         var component = Qt.createComponent("AppView.qml")
                         stackView.push(component, {"computerUuid": model.uuid, "objectName": model.name, "showHiddenGames": true})
                     }
@@ -231,6 +235,10 @@ CenteredGridView {
         }
 
         onClicked: {
+            if (pcGrid.StackView.status !== StackView.Active) {
+                return
+            }
+
             if (model.online) {
                 if (!model.serverSupported) {
                     errorDialog.text = qsTr("The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.").arg(model.name)
@@ -242,7 +250,7 @@ CenteredGridView {
                     var component = Qt.createComponent("AppView.qml")
                     stackView.push(component, {"computerUuid": model.uuid, "objectName": model.name})
                 }
-                else {
+                else if (!pairDialog.pairingInProgress) {
                     var pin = computerModel.generatePinString()
 
                     // Kick off pairing in the background
