@@ -385,6 +385,9 @@ void SdlInputHandler::setCaptureActive(bool active)
         }
     }
     else {
+        m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
+        m_MouseWasInVideoRegion = false;
+
         if (m_FakeMouseCaptureActive) {
             // Display the cursor again
             SDL_ShowCursor(SDL_ENABLE);

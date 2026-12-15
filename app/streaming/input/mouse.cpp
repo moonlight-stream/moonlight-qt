@@ -88,6 +88,10 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
                                BUTTON_ACTION_PRESS :
                                BUTTON_ACTION_RELEASE,
                            button);
+
+    if (event->state == SDL_RELEASED && SDL_GetMouseState(nullptr, nullptr) == 0) {
+        m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
+    }
 }
 
 void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
