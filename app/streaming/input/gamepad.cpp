@@ -64,11 +64,11 @@ void SdlInputHandler::sendGamepadState(GamepadState* state)
     int buttons = state->buttons;
     if (state->clickpadButtonEmulationEnabled) {
         if (state->buttons == (BACK_FLAG | SPECIAL_FLAG)) {
-            buttons = MISC_FLAG;
+            buttons = TOUCHPAD_FLAG;
             state->emulatedClickpadButtonDown = true;
         }
         else if (state->emulatedClickpadButtonDown) {
-            buttons &= ~MISC_FLAG;
+            buttons &= ~TOUCHPAD_FLAG;
             state->emulatedClickpadButtonDown = false;
         }
     }
