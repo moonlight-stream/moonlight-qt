@@ -44,7 +44,11 @@ MappingManager::MappingManager()
             .split('\n', QString::SkipEmptyParts);
         #endif
     for (const QString& sdlMapping : std::as_const(sdlMappings)) {
-        SdlGamepadMapping mapping(sdlMapping);
+        QString trimmed = sdlMapping.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith('#')) {
+            continue;
+        }
+        SdlGamepadMapping mapping(trimmed);
         addMapping(mapping);
     }
 
