@@ -219,6 +219,9 @@ void SystemProperties::waitForAsyncLoad()
 
 void SystemProperties::refreshDisplays()
 {
+    // Wait for any in-flight async decoder probe to finish using SDL video
+    waitForAsyncLoad();
+
     if (SDL_InitSubSystem(SDL_INIT_VIDEO) != 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "SDL_InitSubSystem(SDL_INIT_VIDEO) failed: %s",
