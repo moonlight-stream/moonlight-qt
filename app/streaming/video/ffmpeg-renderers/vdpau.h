@@ -26,7 +26,6 @@ private:
     void renderOverlay(VdpOutputSurface destination, Overlay::OverlayType type);
 
     int m_DecoderSelectionPass;
-    uint32_t m_VideoWidth, m_VideoHeight;
     uint32_t m_DisplayWidth, m_DisplayHeight;
     AVBufferRef* m_HwContext;
     VdpPresentationQueueTarget m_PresentationQueueTarget;

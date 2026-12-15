@@ -132,9 +132,6 @@ bool VDPAURenderer::initialize(PDECODER_PARAMETERS params)
         return false;
     }
 
-    m_VideoWidth = params->width;
-    m_VideoHeight = params->height;
-
     char* displayName = nullptr;
 #ifdef HAS_X11
     SDL_assert(info.subsystem == SDL_SYSWM_X11);
@@ -596,8 +593,8 @@ void VDPAURenderer::renderFrame(AVFrame* frame)
 
     SDL_Rect src, dst;
     src.x = src.y = 0;
-    src.w = m_VideoWidth;
-    src.h = m_VideoHeight;
+    src.w = frame->width;
+    src.h = frame->height;
     dst.x = dst.y = 0;
     dst.w = m_DisplayWidth;
     dst.h = m_DisplayHeight;
@@ -610,8 +607,8 @@ void VDPAURenderer::renderFrame(AVFrame* frame)
     outputRect.y1 = dst.y + dst.h;
 
     sourceRect.x0 = sourceRect.y0 = 0;
-    sourceRect.x1 = m_VideoWidth;
-    sourceRect.y1 = m_VideoHeight;
+    sourceRect.x1 = frame->width;
+    sourceRect.y1 = frame->height;
 
     // Render the next frame into the output surface
     status = m_VdpVideoMixerRender(m_VideoMixer,
