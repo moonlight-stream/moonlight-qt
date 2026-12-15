@@ -142,7 +142,7 @@ if [ -f /usr/local/lib/libssl.so.3 ] && [ -f /usr/local/lib/libcrypto.so.3 ]; th
   OPENSSL_DEPLOY_ARGS="--library=/usr/local/lib/libssl.so.3 --library=/usr/local/lib/libcrypto.so.3"
 fi
 
-VERSION=$VERSION $LINUXDEPLOY --appdir $DEPLOY_FOLDER \
+$LINUXDEPLOY --appdir $DEPLOY_FOLDER \
   --library=/usr/local/lib/libSDL3.so.0 \
   $OPENSSL_DEPLOY_ARGS \
   --plugin qt \
@@ -150,9 +150,18 @@ VERSION=$VERSION $LINUXDEPLOY --appdir $DEPLOY_FOLDER \
   --exclude-library=libva.so* \
   --exclude-library=libva-drm.so* \
   --exclude-library=libva-wayland.so* \
-  --exclude-library=libva-x11.so* \
-  --output appimage || fail "linuxdeploy failed!"
-popd
+  --exclude-library=libva-x11.so* || fail "linuxdeploy staging failed!"
+
+# Qt 6.2 on Ubuntu 22.04 was built against OpenSSL 3.0 headers where SHLIB_VERSION_NUMBER
+# is no longer defined, causing libqopensslbackend.so to skip dlopen("libssl.so.3") and
+# instead try unversioned dlopen("libssl.so") / dlopen("libcrypto.so") before scanning host
+# library paths. Create unversioned symlinks in usr/lib so libQt6Core's $ORIGIN RUNPATH
+# resolves them to our bundled OpenSSL rather than leaking out to the host's OpenSSL.
+BUNDLED_LIBSSL=$(basename "$(ls "$DEPLOY_FOLDER"/usr/lib/libssl.so.* 2>/dev/null | head -n 1)")
+BUNDLED_LIBCRYPTO=$(basename "$(ls "$DEPLOY_FOLDER"/usr/lib/libcrypto.so.* 2>/dev/null | head -n 1)")
+[ -n "$BUNDLED_LIBSSL" ] && [ -n "$BUNDLED_LIBCRYPTO" ] || fail "OpenSSL libraries were not bundled in AppImage!"
+ln -sf "$BUNDLED_LIBSSL" "$DEPLOY_FOLDER/usr/lib/libssl.so"
+ln -sf "$BUNDLED_LIBCRYPTO" "$DEPLOY_FOLDER/usr/lib/libcrypto.so"
 
 [ -f "$DEPLOY_FOLDER/usr/plugins/tls/libqopensslbackend.so" ] || \
   fail "Qt OpenSSL TLS backend plugin was not bundled!"
@@ -165,5 +174,14 @@ if [ -f /usr/local/lib/libssl.so.3 ] && [ -f /usr/local/lib/libcrypto.so.3 ]; th
       fail "Bundled $lib does not match /usr/local/lib/$lib!"
   done
 fi
+
+VERSION=$VERSION $LINUXDEPLOY --appdir $DEPLOY_FOLDER \
+  --custom-apprun $APP_RUN \
+  --exclude-library=libva.so* \
+  --exclude-library=libva-drm.so* \
+  --exclude-library=libva-wayland.so* \
+  --exclude-library=libva-x11.so* \
+  --output appimage || fail "linuxdeploy packaging failed!"
+popd
 
 echo Build successful
