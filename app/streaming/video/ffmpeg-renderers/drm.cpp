@@ -828,6 +828,12 @@ bool DrmRenderer::initialize(PDECODER_PARAMETERS params)
     for (uint32_t i = 0; i < planeRes->count_planes && overlayIndex < Overlay::OverlayMax && m_PropSetter.isAtomic(); i++) {
         drmModePlane* plane = drmModeGetPlane(m_DrmFd, planeRes->planes[i]);
         if (plane != nullptr) {
+            // Don't select the video plane as an overlay plane
+            if (plane->plane_id == m_VideoPlane.objectId()) {
+                drmModeFreePlane(plane);
+                continue;
+            }
+
             // If the plane can't be used on our CRTC, don't consider it further
             if (!(plane->possible_crtcs & (1 << crtcIndex))) {
                 drmModeFreePlane(plane);
@@ -902,9 +908,10 @@ bool DrmRenderer::initialize(PDECODER_PARAMETERS params)
 
             // Allocate this overlay plane to the next unused overlay slot
             SDL_assert(!m_OverlayPlanes[overlayIndex].isValid());
-            m_OverlayPlanes[overlayIndex++].load(m_DrmFd, plane->plane_id, DRM_MODE_OBJECT_PLANE);
+            m_OverlayPlanes[overlayIndex].load(m_DrmFd, plane->plane_id, DRM_MODE_OBJECT_PLANE);
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Selected plane %u for overlay %d",
                         plane->plane_id, overlayIndex);
+            overlayIndex++;
             m_UnusedActivePlanes.erase(plane->plane_id);
             drmModeFreePlane(plane);
         }
