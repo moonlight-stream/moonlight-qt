@@ -51,15 +51,13 @@ private:
     {
         LPCWSTR dllName;
 
-        // If the library has a path prefixed, remove it
-        dllName = wcsrchr(lpLibFileName, '\\');
-        if (!dllName) {
-            // No prefix, so use the full name
-            dllName = lpLibFileName;
+        // If the library has a path prefixed, remove it (Windows accepts both '\' and '/')
+        dllName = lpLibFileName;
+        if (LPCWSTR lastBackslash = wcsrchr(dllName, L'\\')) {
+            dllName = lastBackslash + 1;
         }
-        else {
-            // Advance past the backslash
-            dllName++;
+        if (LPCWSTR lastSlash = wcsrchr(dllName, L'/')) {
+            dllName = lastSlash + 1;
         }
 
         // FIXME: We don't currently handle LoadLibrary calls where the
