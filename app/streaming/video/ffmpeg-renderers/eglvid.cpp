@@ -55,8 +55,7 @@ EGLRenderer::EGLRenderer(IFFmpegRenderer *backendRenderer)
         m_EGLDisplay(EGL_NO_DISPLAY),
         m_Textures{0},
         m_OverlayTextures{0},
-        m_OverlayVBOs{0},
-        m_OverlayVAOs{0},
+        m_OverlayRects{},
         m_OverlayHasValidData{},
         m_ShaderProgram(0),
         m_OverlayShaderProgram(0),
@@ -106,10 +105,6 @@ EGLRenderer::~EGLRenderer()
         glDeleteTextures(EGL_MAX_PLANES, m_Textures);
 
         glDeleteTextures(Overlay::OverlayMax, m_OverlayTextures);
-        glDeleteBuffers(Overlay::OverlayMax, m_OverlayVBOs);
-        if (m_glDeleteVertexArraysOES) {
-            m_glDeleteVertexArraysOES(Overlay::OverlayMax, m_OverlayVAOs);
-        }
 
         SDL_GL_DeleteContext(m_Context);
     }
@@ -157,6 +152,8 @@ AVPixelFormat EGLRenderer::getPreferredPixelFormat(int videoFormat)
 
 void EGLRenderer::renderOverlay(Overlay::OverlayType type, int viewportWidth, int viewportHeight)
 {
+    Q_UNUSED(viewportWidth);
+
     // Do nothing if this overlay is disabled
     if (!Session::get()->getOverlayManager().isOverlayEnabled(type)) {
         return;
@@ -203,46 +200,18 @@ void EGLRenderer::renderOverlay(Overlay::OverlayType type, int viewportWidth, in
             glPixelStorei(GL_UNPACK_ROW_LENGTH_EXT, 0);
         }
 
-        SDL_FRect overlayRect;
-
-        // These overlay positions differ from the other renderers because OpenGL
-        // places the origin in the lower-left corner instead of the upper-left.
-        if (type == Overlay::OverlayStatusUpdate) {
-            // Bottom Left
-            overlayRect.x = 0;
-            overlayRect.y = 0;
-        }
-        else if (type == Overlay::OverlayDebug) {
-            // Top left
-            overlayRect.x = 0;
-            overlayRect.y = viewportHeight - newSurface->h;
-        } else {
-            SDL_assert(false);
-        }
-
-        overlayRect.w = newSurface->w;
-        overlayRect.h = newSurface->h;
+        m_OverlayRects[type].w = newSurface->w;
+        m_OverlayRects[type].h = newSurface->h;
 
         SDL_FreeSurface(newSurface);
 
-        // Convert screen space to normalized device coordinates
-        StreamUtils::screenSpaceToNormalizedDeviceCoords(&overlayRect, viewportWidth, viewportHeight);
-
-        VERTEX verts[] =
-        {
-            {overlayRect.x + overlayRect.w, overlayRect.y + overlayRect.h, 1.0f, 0.0f},
-            {overlayRect.x, overlayRect.y + overlayRect.h, 0.0f, 0.0f},
-            {overlayRect.x, overlayRect.y, 0.0f, 1.0f},
-            {overlayRect.x, overlayRect.y, 0.0f, 1.0f},
-            {overlayRect.x + overlayRect.w, overlayRect.y, 1.0f, 1.0f},
-            {overlayRect.x + overlayRect.w, overlayRect.y + overlayRect.h, 1.0f, 0.0f}
-        };
-
-        // Update the VBO for this overlay (already bound to a VAO)
-        glBindBuffer(GL_ARRAY_BUFFER, m_OverlayVBOs[type]);
-        glBufferData(GL_ARRAY_BUFFER, sizeof(verts), verts, GL_STATIC_DRAW);
-
         SDL_AtomicSet(&m_OverlayHasValidData[type], 1);
+
+        // Re-check in case the overlay was disabled while we were uploading it
+        if (!Session::get()->getOverlayManager().isOverlayEnabled(type)) {
+            SDL_AtomicSet(&m_OverlayHasValidData[type], 0);
+            return;
+        }
     }
 
     if (!SDL_AtomicGet(&m_OverlayHasValidData[type])) {
@@ -250,8 +219,24 @@ void EGLRenderer::renderOverlay(Overlay::OverlayType type, int viewportWidth, in
         return;
     }
 
-    // Adjust the viewport to the whole window before rendering the overlays
-    glViewport(0, 0, viewportWidth, viewportHeight);
+    // These overlay positions differ from the other renderers because OpenGL
+    // places the origin in the lower-left corner instead of the upper-left.
+    if (type == Overlay::OverlayStatusUpdate) {
+        // Bottom Left
+        m_OverlayRects[type].x = 0;
+        m_OverlayRects[type].y = 0;
+    }
+    else if (type == Overlay::OverlayDebug) {
+        // Top left
+        m_OverlayRects[type].x = 0;
+        m_OverlayRects[type].y = viewportHeight - m_OverlayRects[type].h;
+    }
+    else {
+        SDL_assert(false);
+        return;
+    }
+
+    glViewport(m_OverlayRects[type].x, m_OverlayRects[type].y, m_OverlayRects[type].w, m_OverlayRects[type].h);
 
     glUseProgram(m_OverlayShaderProgram);
 
@@ -262,7 +247,7 @@ void EGLRenderer::renderOverlay(Overlay::OverlayType type, int viewportWidth, in
     glEnable(GL_BLEND);
 
     // Draw the overlay
-    m_glBindVertexArrayOES(m_OverlayVAOs[type]);
+    m_glBindVertexArrayOES(m_VideoVAO);
     glDrawArrays(GL_TRIANGLES, 0, 6);
     m_glBindVertexArrayOES(0);
 
@@ -677,10 +662,7 @@ bool EGLRenderer::setupVideoRenderingState() {
 }
 
 bool EGLRenderer::setupOverlayRenderingState() {
-    // Create overlay textures, VBOs, and VAOs
-    glGenBuffers(Overlay::OverlayMax, m_OverlayVBOs);
     glGenTextures(Overlay::OverlayMax, m_OverlayTextures);
-    m_glGenVertexArraysOES(Overlay::OverlayMax, m_OverlayVAOs);
 
     for (size_t i = 0; i < Overlay::OverlayMax; ++i) {
         // Set up the overlay texture
@@ -689,19 +671,6 @@ bool EGLRenderer::setupOverlayRenderingState() {
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
         glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
-
-        // Create the VAO for the overlay
-        m_glBindVertexArrayOES(m_OverlayVAOs[i]);
-        glBindBuffer(GL_ARRAY_BUFFER, m_OverlayVBOs[i]);
-
-        // compileShader() ensures that aPosition and aTexCoord are indexes 0 and 1 respectively
-        glVertexAttribPointer(0, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)offsetof(VERTEX, x));
-        glEnableVertexAttribArray(0);
-        glVertexAttribPointer(1, 2, GL_FLOAT, GL_FALSE, 4 * sizeof(float), (void*)offsetof(VERTEX, u));
-        glEnableVertexAttribArray(1);
-
-        glBindBuffer(GL_ARRAY_BUFFER, 0);
-        m_glBindVertexArrayOES(0);
     }
 
     // Enable alpha blending
