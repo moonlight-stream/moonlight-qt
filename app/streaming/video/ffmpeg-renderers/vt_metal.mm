@@ -678,21 +678,23 @@ public:
                     "Selected Metal device: %s",
                     device.name.UTF8String);
 
-        if (m_HwAccel && !checkDecoderCapabilities(device, params)) {
-            return false;
-        }
+        if (m_HwAccel) {
+            if (!checkDecoderCapabilities(device, params)) {
+                return false;
+            }
 
-        err = av_hwdevice_ctx_create(&m_HwContext,
-                                     AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
-                                     nullptr,
-                                     nullptr,
-                                     0);
-        if (err < 0) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "av_hwdevice_ctx_create() failed for VT decoder: %d",
-                        err);
-            m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
-            return false;
+            err = av_hwdevice_ctx_create(&m_HwContext,
+                                         AV_HWDEVICE_TYPE_VIDEOTOOLBOX,
+                                         nullptr,
+                                         nullptr,
+                                         0);
+            if (err < 0) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "av_hwdevice_ctx_create() failed for VT decoder: %d",
+                            err);
+                m_InitFailureReason = InitFailureReason::NoSoftwareSupport;
+                return false;
+            }
         }
 
         // Create the Metal texture cache for our CVPixelBuffers
