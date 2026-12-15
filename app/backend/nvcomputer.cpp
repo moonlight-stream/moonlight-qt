@@ -470,10 +470,6 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability() const
 }
 
 bool NvComputer::updateAppList(QVector<NvApp> newAppList) {
-    if (appList == newAppList) {
-        return false;
-    }
-
     // Propagate client-side attributes to the new app list
     for (const NvApp& existingApp : std::as_const(appList)) {
         for (NvApp& newApp : newAppList) {
@@ -484,8 +480,15 @@ bool NvComputer::updateAppList(QVector<NvApp> newAppList) {
         }
     }
 
+    std::stable_sort(newAppList.begin(), newAppList.end(), [](const NvApp& app1, const NvApp& app2) {
+        return app1.name.toLower() < app2.name.toLower();
+    });
+
+    if (appList == newAppList) {
+        return false;
+    }
+
     appList = newAppList;
-    sortAppList();
     return true;
 }
 
