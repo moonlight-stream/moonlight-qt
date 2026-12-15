@@ -83,6 +83,8 @@ void SdlGamepadKeyNavigation::disable()
     updateTimerState();
     Q_ASSERT(!m_PollingTimer->isActive());
 
+    m_ActiveButtonKeys.clear();
+
     while (!m_Gamepads.isEmpty()) {
         SDL_GameControllerClose(m_Gamepads[0]);
         m_Gamepads.removeAt(0);
@@ -109,6 +111,7 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
     if (m_FirstPoll) {
         SDL_FlushEvent(SDL_CONTROLLERBUTTONDOWN);
         SDL_FlushEvent(SDL_CONTROLLERBUTTONUP);
+        m_ActiveButtonKeys.clear();
         m_FirstPoll = false;
     }
 
@@ -122,77 +125,86 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
             QCoreApplication::instance()->quit();
             break;
         case SDL_CONTROLLERBUTTONDOWN:
-        case SDL_CONTROLLERBUTTONUP:
         {
-            QEvent::Type type =
-                    event.type == SDL_CONTROLLERBUTTONDOWN ?
-                        QEvent::Type::KeyPress : QEvent::Type::KeyRelease;
+            Uint8 rawButton = event.cbutton.button;
+            Uint8 mappedButton = rawButton;
 
             // Swap face buttons if needed
             if (m_Prefs->swapFaceButtons) {
-                switch (event.cbutton.button) {
+                switch (mappedButton) {
                 case SDL_CONTROLLER_BUTTON_A:
-                    event.cbutton.button = SDL_CONTROLLER_BUTTON_B;
+                    mappedButton = SDL_CONTROLLER_BUTTON_B;
                     break;
                 case SDL_CONTROLLER_BUTTON_B:
-                    event.cbutton.button = SDL_CONTROLLER_BUTTON_A;
+                    mappedButton = SDL_CONTROLLER_BUTTON_A;
                     break;
                 case SDL_CONTROLLER_BUTTON_X:
-                    event.cbutton.button = SDL_CONTROLLER_BUTTON_Y;
+                    mappedButton = SDL_CONTROLLER_BUTTON_Y;
                     break;
                 case SDL_CONTROLLER_BUTTON_Y:
-                    event.cbutton.button = SDL_CONTROLLER_BUTTON_X;
+                    mappedButton = SDL_CONTROLLER_BUTTON_X;
                     break;
                 }
             }
 
-            switch (event.cbutton.button) {
+            Qt::Key key = Qt::Key_unknown;
+            Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+
+            switch (mappedButton) {
             case SDL_CONTROLLER_BUTTON_DPAD_UP:
                 if (m_UiNavMode) {
                     // Back-tab
-                    sendKey(type, Qt::Key_Tab, Qt::ShiftModifier);
+                    key = Qt::Key_Tab;
+                    modifiers = Qt::ShiftModifier;
                 }
                 else {
-                    sendKey(type, Qt::Key_Up);
+                    key = Qt::Key_Up;
                 }
                 break;
             case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
-                if (m_UiNavMode) {
-                    sendKey(type, Qt::Key_Tab);
-                }
-                else {
-                    sendKey(type, Qt::Key_Down);
-                }
+                key = m_UiNavMode ? Qt::Key_Tab : Qt::Key_Down;
                 break;
             case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
-                sendKey(type, Qt::Key_Left);
+                key = Qt::Key_Left;
                 break;
             case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
-                sendKey(type, Qt::Key_Right);
+                key = Qt::Key_Right;
                 break;
             case SDL_CONTROLLER_BUTTON_A:
-                if (m_UiNavMode) {
-                    sendKey(type, Qt::Key_Space);
-                }
-                else {
-                    sendKey(type, Qt::Key_Return);
-                }
+                key = m_UiNavMode ? Qt::Key_Space : Qt::Key_Return;
                 break;
             case SDL_CONTROLLER_BUTTON_B:
-                sendKey(type, Qt::Key_Escape);
+                key = Qt::Key_Escape;
                 break;
             case SDL_CONTROLLER_BUTTON_X:
-                sendKey(type, Qt::Key_Menu);
+                key = Qt::Key_Menu;
                 break;
             case SDL_CONTROLLER_BUTTON_Y:
             case SDL_CONTROLLER_BUTTON_START:
                 // HACK: We use this keycode to inform main.qml
                 // to show the settings when Key_Menu is handled
                 // by the control in focus.
-                sendKey(type, Qt::Key_Hangup);
+                key = Qt::Key_Hangup;
                 break;
             default:
                 break;
+            }
+
+            if (key != Qt::Key_unknown) {
+                m_ActiveButtonKeys.insert(qMakePair(event.cbutton.which, rawButton),
+                                          qMakePair(key, modifiers));
+                sendKey(QEvent::Type::KeyPress, key, modifiers);
+            }
+            break;
+        }
+        case SDL_CONTROLLERBUTTONUP:
+        {
+            auto it = m_ActiveButtonKeys.find(qMakePair(event.cbutton.which, event.cbutton.button));
+            if (it != m_ActiveButtonKeys.end()) {
+                Qt::Key key = it.value().first;
+                Qt::KeyboardModifiers modifiers = it.value().second;
+                m_ActiveButtonKeys.erase(it);
+                sendKey(QEvent::Type::KeyRelease, key, modifiers);
             }
             break;
         }
