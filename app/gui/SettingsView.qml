@@ -63,7 +63,7 @@ Flickable {
             }
             else if (pos.y + item.height + scrollMargin > contentY + height) {
                 autoScrollAnimation.from = contentY
-                autoScrollAnimation.to = Math.min(pos.y + item.height + scrollMargin - height, contentHeight - height)
+                autoScrollAnimation.to = Math.max(0, Math.min(pos.y + item.height + scrollMargin - height, contentHeight - height))
                 autoScrollAnimation.start()
             }
         }
