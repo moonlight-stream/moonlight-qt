@@ -182,7 +182,7 @@ CenteredGridView {
                     text: qsTr("View All Apps")
                     onTriggered: {
                         var component = Qt.createComponent("AppView.qml")
-                        stackView.push(component, {"computerIndex": index, "objectName": model.name, "showHiddenGames": true})
+                        stackView.push(component, {"computerUuid": model.uuid, "objectName": model.name, "showHiddenGames": true})
                     }
                     visible: model.online && model.paired
                 }
@@ -202,7 +202,7 @@ CenteredGridView {
                 NavigableMenuItem {
                     text: qsTr("Rename PC")
                     onTriggered: {
-                        renamePcDialog.pcIndex = index
+                        renamePcDialog.pcUuid = model.uuid
                         renamePcDialog.originalName = model.name
                         renamePcDialog.open()
                     }
@@ -210,7 +210,7 @@ CenteredGridView {
                 NavigableMenuItem {
                     text: qsTr("Delete PC")
                     onTriggered: {
-                        deletePcDialog.pcIndex = index
+                        deletePcDialog.pcUuid = model.uuid
                         deletePcDialog.pcName = model.name
                         deletePcDialog.open()
                     }
@@ -235,7 +235,7 @@ CenteredGridView {
                 else if (model.paired) {
                     // go to game view
                     var component = Qt.createComponent("AppView.qml")
-                    stackView.push(component, {"computerIndex": index, "objectName": model.name})
+                    stackView.push(component, {"computerUuid": model.uuid, "objectName": model.name})
                 }
                 else {
                     var pin = computerModel.generatePinString()
@@ -279,7 +279,7 @@ CenteredGridView {
         }
 
         Keys.onDeletePressed: {
-            deletePcDialog.pcIndex = index
+            deletePcDialog.pcUuid = model.uuid
             deletePcDialog.pcName = model.name
             deletePcDialog.open()
         }
@@ -310,13 +310,13 @@ CenteredGridView {
     NavigableMessageDialog {
         id: deletePcDialog
         // don't allow edits to the rest of the window while open
-        property int pcIndex : -1
+        property string pcUuid : ""
         property string pcName : ""
         text: qsTr("Are you sure you want to remove '%1'?").arg(pcName)
         standardButtons: Dialog.Yes | Dialog.No
 
         onAccepted: {
-            computerModel.deleteComputer(pcIndex)
+            computerModel.deleteComputer(pcUuid)
         }
     }
 
@@ -355,7 +355,7 @@ CenteredGridView {
         id: renamePcDialog
         property string label: qsTr("Enter the new name for this PC:")
         property string originalName
-        property int pcIndex : -1;
+        property string pcUuid : ""
 
         standardButtons: Dialog.Ok | Dialog.Cancel
 
@@ -370,7 +370,7 @@ CenteredGridView {
 
         onAccepted: {
             if (editText.text) {
-                computerModel.renameComputer(pcIndex, editText.text)
+                computerModel.renameComputer(pcUuid, editText.text)
             }
         }
 

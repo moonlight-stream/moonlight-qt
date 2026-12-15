@@ -83,6 +83,8 @@ QVariant ComputerModel::data(const QModelIndex& index, int role) const
                tr("Running Game ID: %1").arg(computer->state == NvComputer::CS_ONLINE ? QString::number(computer->currentGameId) : tr("Unknown")) + '\n' +
                tr("HTTPS Port: %1").arg(computer->state == NvComputer::CS_ONLINE ? QString::number(computer->activeHttpsPort) : tr("Unknown"));
     }
+    case UuidRole:
+        return computer->uuid;
     default:
         return QVariant();
     }
@@ -111,6 +113,7 @@ QHash<int, QByteArray> ComputerModel::roleNames() const
     names[StatusUnknownRole] = "statusUnknown";
     names[ServerSupportedRole] = "serverSupported";
     names[DetailsRole] = "details";
+    names[UuidRole] = "uuid";
 
     return names;
 }
@@ -135,19 +138,22 @@ Session* ComputerModel::createSessionForCurrentGame(int computerIndex)
     return nullptr;
 }
 
-void ComputerModel::deleteComputer(int computerIndex)
+void ComputerModel::deleteComputer(QString uuid)
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < m_Computers.count());
+    for (int i = 0; i < m_Computers.count(); i++) {
+        if (m_Computers[i]->uuid == uuid) {
+            beginRemoveRows(QModelIndex(), i, i);
 
-    beginRemoveRows(QModelIndex(), computerIndex, computerIndex);
+            // m_Computers[i] will be deleted by this call
+            m_ComputerManager->deleteHost(m_Computers[i]);
 
-    // m_Computer[computerIndex] will be deleted by this call
-    m_ComputerManager->deleteHost(m_Computers[computerIndex]);
+            // Remove the now invalid item
+            m_Computers.removeAt(i);
 
-    // Remove the now invalid item
-    m_Computers.removeAt(computerIndex);
-
-    endRemoveRows();
+            endRemoveRows();
+            break;
+        }
+    }
 }
 
 class DeferredWakeHostTask : public QRunnable
@@ -173,11 +179,14 @@ void ComputerModel::wakeComputer(int computerIndex)
     QThreadPool::globalInstance()->start(wakeTask);
 }
 
-void ComputerModel::renameComputer(int computerIndex, QString name)
+void ComputerModel::renameComputer(QString uuid, QString name)
 {
-    Q_ASSERT(computerIndex >= 0 && computerIndex < m_Computers.count());
-
-    m_ComputerManager->renameHost(m_Computers[computerIndex], name);
+    for (int i = 0; i < m_Computers.count(); i++) {
+        if (m_Computers[i]->uuid == uuid) {
+            m_ComputerManager->renameHost(m_Computers[i], name);
+            break;
+        }
+    }
 }
 
 QString ComputerModel::generatePinString()

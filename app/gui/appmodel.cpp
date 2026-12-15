@@ -9,16 +9,29 @@ AppModel::AppModel(QObject *parent)
             this, &AppModel::handleBoxArtLoaded);
 }
 
-void AppModel::initialize(ComputerManager* computerManager, int computerIndex, bool showHiddenGames)
+void AppModel::initialize(ComputerManager* computerManager, QString computerUuid, bool showHiddenGames)
 {
     m_ComputerManager = computerManager;
+    m_Computer = nullptr;
+    m_CurrentGameId = 0;
+    m_ShowHiddenGames = showHiddenGames;
     connect(m_ComputerManager, &ComputerManager::computerStateChanged,
             this, &AppModel::handleComputerStateChanged);
 
-    Q_ASSERT(computerIndex >= 0 && computerIndex < m_ComputerManager->getComputers().count());
-    m_Computer = m_ComputerManager->getComputers().at(computerIndex);
+    const QVector<NvComputer*> computers = m_ComputerManager->getComputers();
+    for (NvComputer* computer : computers) {
+        if (computer->uuid == computerUuid) {
+            m_Computer = computer;
+            break;
+        }
+    }
+
+    Q_ASSERT(m_Computer != nullptr);
+    if (m_Computer == nullptr) {
+        return;
+    }
+
     m_CurrentGameId = m_Computer->currentGameId;
-    m_ShowHiddenGames = showHiddenGames;
 
     updateAppList(m_Computer->appList);
 }
