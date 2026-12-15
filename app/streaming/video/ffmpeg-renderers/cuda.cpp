@@ -108,7 +108,7 @@ bool CUDAGLInteropHelper::registerBoundTextures()
 
     // Register each plane as a separate resource
     for (int i = 0; i < NV12_PLANES; i++) {
-        GLint tex;
+        GLint tex = 0;
 
         // Get the ID of this plane's texture
         glActiveTexture(GL_TEXTURE0 + i);
@@ -116,6 +116,7 @@ bool CUDAGLInteropHelper::registerBoundTextures()
         if (tex == 0) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "No GL texture bound to slot %d", i);
             err = 211; // CUDA_ERROR_NOT_MAPPED
+            unregisterTextures();
             goto Exit;
         }
 
