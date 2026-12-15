@@ -382,6 +382,11 @@ void SdlInputHandler::setCaptureActive(bool active)
                 motionEvent.y = mouseY;
                 handleMouseMotionEvent(&motionEvent);
             }
+            else {
+                // Keep the cursor visible when outside the video region
+                m_MouseWasInVideoRegion = false;
+                SDL_ShowCursor(SDL_ENABLE);
+            }
         }
     }
     else {

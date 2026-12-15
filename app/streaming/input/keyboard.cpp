@@ -90,7 +90,9 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
 
         if (!SDL_GetRelativeMouseMode()) {
             m_MouseCursorCapturedVisibilityState = !m_MouseCursorCapturedVisibilityState;
-            SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
+            if (isCaptureActive() && (!m_AbsoluteMouseMode || m_MouseWasInVideoRegion)) {
+                SDL_ShowCursor(m_MouseCursorCapturedVisibilityState);
+            }
         }
         else {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
