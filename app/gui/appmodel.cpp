@@ -54,12 +54,16 @@ QString AppModel::getRunningAppName()
     return nullptr;
 }
 
-Session* AppModel::createSessionForApp(int appIndex)
+Session* AppModel::createSessionForApp(int appId)
 {
-    Q_ASSERT(appIndex >= 0 && appIndex < m_VisibleApps.count());
-    NvApp app = m_VisibleApps.at(appIndex);
+    for (const NvApp& candidate : std::as_const(m_AllApps)) {
+        if (candidate.id == appId) {
+            NvApp app = candidate;
+            return new Session(m_Computer, app);
+        }
+    }
 
-    return new Session(m_Computer, app);
+    return nullptr;
 }
 
 int AppModel::getDirectLaunchAppIndex()

@@ -211,7 +211,7 @@ CenteredGridView {
                     quitAppDialog.appName = appModel.getRunningAppName()
                     quitAppDialog.segueToStream = true
                     quitAppDialog.nextAppName = model.name
-                    quitAppDialog.nextAppIndex = index
+                    quitAppDialog.nextAppId = model.appid
                     quitAppDialog.open()
                 }
 
@@ -221,7 +221,7 @@ CenteredGridView {
             var component = Qt.createComponent("StreamSegue.qml")
             stackView.push(component, {
                                "appName": model.name,
-                               "session": appModel.createSessionForApp(index),
+                               "session": appModel.createSessionForApp(model.appid),
                                "isResume": runningId === model.appid
                            })
         }
@@ -349,7 +349,7 @@ CenteredGridView {
         property string appName : ""
         property bool segueToStream : false
         property string nextAppName: ""
-        property int nextAppIndex: 0
+        property int nextAppId: 0
         text:qsTr("Are you sure you want to quit %1? Any unsaved progress will be lost.").arg(appName)
         standardButtons: Dialog.Yes | Dialog.No
 
@@ -357,10 +357,17 @@ CenteredGridView {
             var component = Qt.createComponent("QuitSegue.qml")
             var params = {"appName": appName, "quitRunningAppFn": function() { appModel.quitRunningApp() }}
             if (segueToStream) {
-                // Store the session and app name if we're going to stream after
-                // successfully quitting the old app.
-                params.nextAppName = nextAppName
-                params.nextSession = appModel.createSessionForApp(nextAppIndex)
+                var nextSession = appModel.createSessionForApp(nextAppId)
+                if (nextSession !== null) {
+                    // Store the session and app name if we're going to stream after
+                    // successfully quitting the old app.
+                    params.nextAppName = nextAppName
+                    params.nextSession = nextSession
+                }
+                else {
+                    params.nextAppName = null
+                    params.nextSession = null
+                }
             }
             else {
                 params.nextAppName = null
