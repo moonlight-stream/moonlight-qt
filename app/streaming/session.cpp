@@ -1261,6 +1261,9 @@ private:
 
         // Notify that the session is ready to be cleaned up
         emit m_Session->readyForDeletion();
+
+        // Schedule deletion on the session's owning thread now that cleanup is done
+        m_Session->deleteLater();
     }
 
     void run() override
@@ -1819,6 +1822,7 @@ void Session::exec()
         delete m_InputHandler;
         m_InputHandler = nullptr;
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
         QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
         return;
     }
@@ -1907,6 +1911,7 @@ void Session::exec()
             delete m_InputHandler;
             m_InputHandler = nullptr;
             SDL_QuitSubSystem(SDL_INIT_VIDEO);
+            QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
             QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
             return;
         }
@@ -2407,6 +2412,10 @@ DispatchDeferredCleanup:
     }
 
     SDL_QuitSubSystem(SDL_INIT_VIDEO);
+
+    // Transfer ownership away from QML GC so deferred cleanup cannot UAF this
+    // Session after StreamSegue is popped and destroyed by StackView.
+    QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
 
     // Cleanup can take a while, so dispatch it to a worker thread.
     // When it is complete, it will release our s_ActiveSessionSemaphore
