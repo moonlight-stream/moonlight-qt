@@ -1076,7 +1076,9 @@ int main(int argc, char *argv[])
             ListCommandLineParser listParser;
             listParser.parse(app.arguments());
             auto launcher = new CliListApps::Launcher(listParser.getHost(), listParser, &app);
-            launcher->execute(new ComputerManager(StreamingPreferences::get()));
+            auto computerManager = new ComputerManager(StreamingPreferences::get());
+            computerManager->setParent(&app);
+            launcher->execute(computerManager);
             hasGUI = false;
             break;
         }
