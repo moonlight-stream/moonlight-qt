@@ -160,6 +160,12 @@ void AppModel::updateAppList(QVector<NvApp> newList)
         bool found = false;
         for (const NvApp& newApp : std::as_const(newVisibleList)) {
             if (existingApp.id == newApp.id) {
+                // If the sort key changed, remove it here and let the insertion
+                // pass re-insert it at its new sorted position.
+                if (existingApp.name.toLower() != newApp.name.toLower()) {
+                    break;
+                }
+
                 // If the data changed, update it in our list
                 if (existingApp != newApp) {
                     m_VisibleApps.replace(i, newApp);
@@ -191,9 +197,9 @@ void AppModel::updateAppList(QVector<NvApp> newList)
                 found = true;
                 break;
             }
-            else if (existingApp.name.toLower() > newApp.name.toLower()) {
+            else if (insertionIndex == m_VisibleApps.size() &&
+                     existingApp.name.toLower() > newApp.name.toLower()) {
                 insertionIndex = i;
-                break;
             }
         }
 
