@@ -239,14 +239,7 @@ void SdlRenderer::renderOverlay(Overlay::OverlayType type)
                 SDL_DestroyTexture(m_OverlayTextures[type]);
             }
 
-            if (type == Overlay::OverlayStatusUpdate) {
-                // Bottom Left
-                SDL_Rect viewportRect;
-                SDL_RenderGetViewport(m_Renderer, &viewportRect);
-                m_OverlayRects[type].x = 0;
-                m_OverlayRects[type].y = viewportRect.h - newSurface->h;
-            }
-            else if (type == Overlay::OverlayDebug) {
+            if (type == Overlay::OverlayDebug) {
                 // Top left
                 m_OverlayRects[type].x = 0;
                 m_OverlayRects[type].y = 0;
@@ -266,8 +259,20 @@ void SdlRenderer::renderOverlay(Overlay::OverlayType type)
 
         // If we have an overlay texture, render it too
         if (m_OverlayTextures[type] != nullptr) {
+            if (type == Overlay::OverlayStatusUpdate) {
+                // Bottom left (recomputed each frame in case the window was resized)
+                SDL_Rect viewportRect;
+                SDL_RenderGetViewport(m_Renderer, &viewportRect);
+                m_OverlayRects[type].x = 0;
+                m_OverlayRects[type].y = viewportRect.h - m_OverlayRects[type].h;
+            }
+
             SDL_RenderCopy(m_Renderer, m_OverlayTextures[type], nullptr, &m_OverlayRects[type]);
         }
+    }
+    else if (m_OverlayTextures[type] != nullptr) {
+        SDL_DestroyTexture(m_OverlayTextures[type]);
+        m_OverlayTextures[type] = nullptr;
     }
 }
 
