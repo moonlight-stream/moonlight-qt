@@ -144,6 +144,21 @@ jobs:
           make -j$(nproc)
           sudo make install
 
+      - name: Checkout OpenSSL
+        uses: actions/checkout@v5
+        with:
+          repository: openssl/openssl
+          ref: openssl-3.5.10
+          path: deps/openssl
+
+      - name: Build OpenSSL
+        working-directory: deps/openssl
+        run: |
+          ./Configure --prefix=/usr/local --openssldir=/etc/ssl --libdir=lib shared \
+            no-tests no-apps no-docs no-legacy no-module no-autoload-config
+          make -j$(nproc)
+          sudo make install_sw
+
       - name: Install linuxdeploy
         working-directory: dep_root/bin
         run: |

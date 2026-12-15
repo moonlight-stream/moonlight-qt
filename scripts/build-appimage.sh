@@ -37,6 +37,15 @@ export CFLAGS=-flto=auto
 export CXXFLAGS=-flto=auto
 export LDFLAGS=-flto=auto
 
+# Prefer custom-built dependencies in /usr/local (such as OpenSSL 3.5+) over
+# older build-environment system packages during both compilation and bundling.
+if [ -d /usr/local/lib/pkgconfig ]; then
+  export PKG_CONFIG_PATH="/usr/local/lib/pkgconfig${PKG_CONFIG_PATH:+:$PKG_CONFIG_PATH}"
+fi
+if [ -d /usr/local/lib ]; then
+  export LD_LIBRARY_PATH="/usr/local/lib${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+fi
+
 echo Configuring the project
 pushd $BUILD_FOLDER
 # Building with Wayland support will cause linuxdeploy to include libwayland-client.so in the AppImage.
@@ -128,8 +137,14 @@ pushd $INSTALLER_FOLDER
 # software decoding. The host always provides libva on systems where VA-API is
 # usable, so link against it at runtime instead (the AppRun shim above keeps a
 # bundled last-resort copy for hosts without libva).
+OPENSSL_DEPLOY_ARGS=
+if [ -f /usr/local/lib/libssl.so.3 ] && [ -f /usr/local/lib/libcrypto.so.3 ]; then
+  OPENSSL_DEPLOY_ARGS="--library=/usr/local/lib/libssl.so.3 --library=/usr/local/lib/libcrypto.so.3"
+fi
+
 VERSION=$VERSION $LINUXDEPLOY --appdir $DEPLOY_FOLDER \
   --library=/usr/local/lib/libSDL3.so.0 \
+  $OPENSSL_DEPLOY_ARGS \
   --plugin qt \
   --custom-apprun $APP_RUN \
   --exclude-library=libva.so* \
@@ -138,5 +153,17 @@ VERSION=$VERSION $LINUXDEPLOY --appdir $DEPLOY_FOLDER \
   --exclude-library=libva-x11.so* \
   --output appimage || fail "linuxdeploy failed!"
 popd
+
+[ -f "$DEPLOY_FOLDER/usr/plugins/tls/libqopensslbackend.so" ] || \
+  fail "Qt OpenSSL TLS backend plugin was not bundled!"
+
+if [ -f /usr/local/lib/libssl.so.3 ] && [ -f /usr/local/lib/libcrypto.so.3 ]; then
+  openssl_nodes() { LC_ALL=C readelf -V "$1" 2>/dev/null | grep -oE 'OPENSSL_[0-9]+\.[0-9]+\.[0-9]+' | sort -u; }
+  for lib in libssl.so.3 libcrypto.so.3; do
+    [ -f "$DEPLOY_FOLDER/usr/lib/$lib" ] || fail "$lib was not bundled in AppImage!"
+    [ "$(openssl_nodes "$DEPLOY_FOLDER/usr/lib/$lib")" = "$(openssl_nodes "/usr/local/lib/$lib")" ] || \
+      fail "Bundled $lib does not match /usr/local/lib/$lib!"
+  done
+fi
 
 echo Build successful
