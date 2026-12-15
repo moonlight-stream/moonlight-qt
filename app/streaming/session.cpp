@@ -940,6 +940,9 @@ bool Session::initialize(QQuickWindow* qtWindow)
         // Populate decoder-dependent properties.
         // Must be done after validateLaunch() since m_StreamConfig is finalized.
         ret = populateDecoderProperties(testWindow);
+        if (!ret) {
+            emit displayLaunchError(tr("Unable to initialize video decoder. Please check your streaming settings and try again."));
+        }
     }
 
     SDL_DestroyWindow(testWindow);
