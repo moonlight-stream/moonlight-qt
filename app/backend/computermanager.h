@@ -83,6 +83,7 @@ private slots:
             else {
                 qWarning() << "Giving up on resolving" << hostname() << "after repeated failures";
                 cleanup();
+                emit resolvedHost(this, m_Addresses);
             }
         }
         else {
