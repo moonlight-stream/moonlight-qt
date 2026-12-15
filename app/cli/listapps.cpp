@@ -134,13 +134,17 @@ public:
 
     void printAppCSV(NvApp app) const
     {
-        fprintf(stdout, "\"%s\",%d,%s,%s,%s,%s,\"%s\"\n", qPrintable(app.name),
+        QString escapedName = app.name;
+        escapedName.replace('"', "\"\"");
+        QString escapedBoxArtUrl = m_BoxArtManager->loadBoxArt(m_Computer, app).toDisplayString();
+        escapedBoxArtUrl.replace('"', "\"\"");
+        fprintf(stdout, "\"%s\",%d,%s,%s,%s,%s,\"%s\"\n", qPrintable(escapedName),
                                                           app.id,
                                                           app.hdrSupported ? "true" : "false",
                                                           app.isAppCollectorGame ? "true" : "false",
                                                           app.hidden ? "true" : "false",
                                                           app.directLaunch ? "true" : "false",
-                                                          qPrintable(m_BoxArtManager->loadBoxArt(m_Computer, app).toDisplayString()));
+                                                          qPrintable(escapedBoxArtUrl));
     }
 
     Launcher *q_ptr;
