@@ -45,6 +45,8 @@ private:
     unsigned int m_VideoVAO;
     unsigned int m_VideoVBO;
     bool m_BlockingSwapBuffers;
+    int m_LastDrawableWidth;
+    int m_LastDrawableHeight;
     EGLSync m_LastRenderSync;
     PFNGLEGLIMAGETARGETTEXTURE2DOESPROC m_glEGLImageTargetTexture2DOES;
     PFNGLGENVERTEXARRAYSOESPROC m_glGenVertexArraysOES;

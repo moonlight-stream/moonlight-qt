@@ -65,6 +65,8 @@ EGLRenderer::EGLRenderer(IFFmpegRenderer *backendRenderer)
         m_VideoVAO(0),
         m_VideoVBO(0),
         m_BlockingSwapBuffers(false),
+        m_LastDrawableWidth(0),
+        m_LastDrawableHeight(0),
         m_LastRenderSync(EGL_NO_SYNC),
         m_glEGLImageTargetTexture2DOES(nullptr),
         m_glGenVertexArraysOES(nullptr),
@@ -134,6 +136,11 @@ void EGLRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
 
 bool EGLRenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO info)
 {
+    // Ensure we issue a glClear() after a size change to clear the backbuffer
+    if (info->stateChangeFlags & WINDOW_STATE_CHANGE_SIZE) {
+        m_LastDrawableWidth = m_LastDrawableHeight = 0;
+    }
+
     // We can transparently handle size and display changes
     return !(info->stateChangeFlags & ~(WINDOW_STATE_CHANGE_SIZE | WINDOW_STATE_CHANGE_DISPLAY));
 }
@@ -791,14 +798,18 @@ void EGLRenderer::renderFrame(AVFrame* frame)
         m_glEGLImageTargetTexture2DOES(GL_TEXTURE_EXTERNAL_OES, imgs[i]);
     }
 
-    // We already called glClear() after last frame's SDL_GL_SwapWindow()
-    // to synchronize with our fence if swap buffers is blocking
-    if (!m_BlockingSwapBuffers) {
-        glClear(GL_COLOR_BUFFER_BIT);
-    }
-
     int drawableWidth, drawableHeight;
     SDL_GL_GetDrawableSize(m_Window, &drawableWidth, &drawableHeight);
+
+    // We already called glClear() after last frame's SDL_GL_SwapWindow()
+    // to synchronize with our fence if swap buffers is blocking, unless
+    // this is the first frame or the drawable size has changed.
+    if (!m_BlockingSwapBuffers ||
+        drawableWidth != m_LastDrawableWidth || drawableHeight != m_LastDrawableHeight) {
+        glClear(GL_COLOR_BUFFER_BIT);
+        m_LastDrawableWidth = drawableWidth;
+        m_LastDrawableHeight = drawableHeight;
+    }
 
     // Set the viewport to the size of the aspect-ratio-scaled video
     SDL_Rect src, dst;
