@@ -356,6 +356,11 @@ NvHTTP::getAppList()
         }
     }
 
+    if (xmlReader.hasError() || (!apps.isEmpty() && !apps.last().isInitialized())) {
+        qWarning() << "Invalid applist XML";
+        throw std::runtime_error("Invalid applist XML");
+    }
+
     return apps;
 }
 
