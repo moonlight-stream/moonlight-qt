@@ -871,56 +871,60 @@ void SdlInputHandler::rumble(unsigned short controllerNumber, unsigned short low
         return;
     }
 
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (m_GamepadState[i].controller == nullptr || m_GamepadState[i].index != controllerNumber) {
+            continue;
+        }
+
 #if SDL_VERSION_ATLEAST(2, 0, 9)
-    if (m_GamepadState[controllerNumber].controller != nullptr) {
-        SDL_GameControllerRumble(m_GamepadState[controllerNumber].controller, lowFreqMotor, highFreqMotor, 30000);
-    }
+        SDL_GameControllerRumble(m_GamepadState[i].controller, lowFreqMotor, highFreqMotor, 30000);
 #else
-    // Check if the controller supports haptics (and if the controller exists at all)
-    SDL_Haptic* haptic = m_GamepadState[controllerNumber].haptic;
-    if (haptic == nullptr) {
-        return;
-    }
-
-    // Stop the last effect we played
-    if (m_GamepadState[controllerNumber].hapticMethod == GAMEPAD_HAPTIC_METHOD_LEFTRIGHT) {
-        if (m_GamepadState[controllerNumber].hapticEffectId >= 0) {
-            SDL_HapticDestroyEffect(haptic, m_GamepadState[controllerNumber].hapticEffectId);
-            m_GamepadState[controllerNumber].hapticEffectId = -1;
+        // Check if the controller supports haptics (and if the controller exists at all)
+        SDL_Haptic* haptic = m_GamepadState[i].haptic;
+        if (haptic == nullptr) {
+            continue;
         }
-    } else if (m_GamepadState[controllerNumber].hapticMethod == GAMEPAD_HAPTIC_METHOD_SIMPLERUMBLE) {
-        SDL_HapticRumbleStop(haptic);
-    }
 
-    // If this callback is telling us to stop both motors, don't bother queuing a new effect
-    if (lowFreqMotor == 0 && highFreqMotor == 0) {
-        return;
-    }
-
-    if (m_GamepadState[controllerNumber].hapticMethod == GAMEPAD_HAPTIC_METHOD_LEFTRIGHT) {
-        SDL_HapticEffect effect;
-        SDL_memset(&effect, 0, sizeof(effect));
-        effect.type = SDL_HAPTIC_LEFTRIGHT;
-
-        // The effect should last until we are instructed to stop or change it
-        effect.leftright.length = SDL_HAPTIC_INFINITY;
-
-        // SDL haptics range from 0-32767 but XInput uses 0-65535, so divide by 2 to correct for SDL's scaling
-        effect.leftright.large_magnitude = lowFreqMotor / 2;
-        effect.leftright.small_magnitude = highFreqMotor / 2;
-
-        // Play the new effect
-        m_GamepadState[controllerNumber].hapticEffectId = SDL_HapticNewEffect(haptic, &effect);
-        if (m_GamepadState[controllerNumber].hapticEffectId >= 0) {
-            SDL_HapticRunEffect(haptic, m_GamepadState[controllerNumber].hapticEffectId, 1);
+        // Stop the last effect we played
+        if (m_GamepadState[i].hapticMethod == GAMEPAD_HAPTIC_METHOD_LEFTRIGHT) {
+            if (m_GamepadState[i].hapticEffectId >= 0) {
+                SDL_HapticDestroyEffect(haptic, m_GamepadState[i].hapticEffectId);
+                m_GamepadState[i].hapticEffectId = -1;
+            }
+        } else if (m_GamepadState[i].hapticMethod == GAMEPAD_HAPTIC_METHOD_SIMPLERUMBLE) {
+            SDL_HapticRumbleStop(haptic);
         }
-    } else if (m_GamepadState[controllerNumber].hapticMethod == GAMEPAD_HAPTIC_METHOD_SIMPLERUMBLE) {
-        SDL_HapticRumblePlay(haptic,
-                             std::min(1.0, (GAMEPAD_HAPTIC_SIMPLE_HIFREQ_MOTOR_WEIGHT*highFreqMotor +
-                                            GAMEPAD_HAPTIC_SIMPLE_LOWFREQ_MOTOR_WEIGHT*lowFreqMotor) / 65535.0),
-                             SDL_HAPTIC_INFINITY);
-    }
+
+        // If this callback is telling us to stop both motors, don't bother queuing a new effect
+        if (lowFreqMotor == 0 && highFreqMotor == 0) {
+            continue;
+        }
+
+        if (m_GamepadState[i].hapticMethod == GAMEPAD_HAPTIC_METHOD_LEFTRIGHT) {
+            SDL_HapticEffect effect;
+            SDL_memset(&effect, 0, sizeof(effect));
+            effect.type = SDL_HAPTIC_LEFTRIGHT;
+
+            // The effect should last until we are instructed to stop or change it
+            effect.leftright.length = SDL_HAPTIC_INFINITY;
+
+            // SDL haptics range from 0-32767 but XInput uses 0-65535, so divide by 2 to correct for SDL's scaling
+            effect.leftright.large_magnitude = lowFreqMotor / 2;
+            effect.leftright.small_magnitude = highFreqMotor / 2;
+
+            // Play the new effect
+            m_GamepadState[i].hapticEffectId = SDL_HapticNewEffect(haptic, &effect);
+            if (m_GamepadState[i].hapticEffectId >= 0) {
+                SDL_HapticRunEffect(haptic, m_GamepadState[i].hapticEffectId, 1);
+            }
+        } else if (m_GamepadState[i].hapticMethod == GAMEPAD_HAPTIC_METHOD_SIMPLERUMBLE) {
+            SDL_HapticRumblePlay(haptic,
+                                 std::min(1.0, (GAMEPAD_HAPTIC_SIMPLE_HIFREQ_MOTOR_WEIGHT*highFreqMotor +
+                                                GAMEPAD_HAPTIC_SIMPLE_LOWFREQ_MOTOR_WEIGHT*lowFreqMotor) / 65535.0),
+                                 SDL_HAPTIC_INFINITY);
+        }
 #endif
+    }
 }
 
 void SdlInputHandler::rumbleTriggers(uint16_t controllerNumber, uint16_t leftTrigger, uint16_t rightTrigger)
@@ -931,8 +935,10 @@ void SdlInputHandler::rumbleTriggers(uint16_t controllerNumber, uint16_t leftTri
     }
 
 #if SDL_VERSION_ATLEAST(2, 0, 14)
-    if (m_GamepadState[controllerNumber].controller != nullptr) {
-        SDL_GameControllerRumbleTriggers(m_GamepadState[controllerNumber].controller, leftTrigger, rightTrigger, 30000);
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (m_GamepadState[i].controller != nullptr && m_GamepadState[i].index == controllerNumber) {
+            SDL_GameControllerRumbleTriggers(m_GamepadState[i].controller, leftTrigger, rightTrigger, 30000);
+        }
     }
 #endif
 }
@@ -954,18 +960,41 @@ void SdlInputHandler::setMotionEventState(uint16_t controllerNumber, uint8_t mot
     }
 
 #if SDL_VERSION_ATLEAST(2, 0, 14)
-    if (m_GamepadState[controllerNumber].controller != nullptr) {
-        uint32_t reportPeriodMs = reportRateHz ? SDL_max(1000U / reportRateHz, 1U) : 0;
+    SDL_SensorType sensorType;
+    switch (motionType) {
+    case LI_MOTION_TYPE_ACCEL:
+        sensorType = SDL_SENSOR_ACCEL;
+        break;
+    case LI_MOTION_TYPE_GYRO:
+        sensorType = SDL_SENSOR_GYRO;
+        break;
+    default:
+        return;
+    }
 
-        switch (motionType) {
-        case LI_MOTION_TYPE_ACCEL:
-            m_GamepadState[controllerNumber].accelReportPeriodMs = reportPeriodMs;
-            SDL_GameControllerSetSensorEnabled(m_GamepadState[controllerNumber].controller, SDL_SENSOR_ACCEL, reportRateHz ? SDL_TRUE : SDL_FALSE);
-            break;
+    uint32_t reportPeriodMs = reportRateHz ? SDL_max(1000U / reportRateHz, 1U) : 0;
 
-        case LI_MOTION_TYPE_GYRO:
-            m_GamepadState[controllerNumber].gyroReportPeriodMs = reportPeriodMs;
-            SDL_GameControllerSetSensorEnabled(m_GamepadState[controllerNumber].controller, SDL_SENSOR_GYRO, reportRateHz ? SDL_TRUE : SDL_FALSE);
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (m_GamepadState[i].controller == nullptr || m_GamepadState[i].index != controllerNumber) {
+            continue;
+        }
+
+        if (reportRateHz != 0 && !SDL_GameControllerHasSensor(m_GamepadState[i].controller, sensorType)) {
+            continue;
+        }
+
+        if (motionType == LI_MOTION_TYPE_ACCEL) {
+            m_GamepadState[i].accelReportPeriodMs = reportPeriodMs;
+        }
+        else {
+            m_GamepadState[i].gyroReportPeriodMs = reportPeriodMs;
+        }
+
+        SDL_GameControllerSetSensorEnabled(m_GamepadState[i].controller, sensorType, reportRateHz ? SDL_TRUE : SDL_FALSE);
+
+        // Only enable motion sensors on a single controller per index to avoid
+        // streaming conflicting interleaved sensor readings to the host.
+        if (reportRateHz != 0) {
             break;
         }
     }
@@ -980,8 +1009,10 @@ void SdlInputHandler::setControllerLED(uint16_t controllerNumber, uint8_t r, uin
     }
 
 #if SDL_VERSION_ATLEAST(2, 0, 14)
-    if (m_GamepadState[controllerNumber].controller != nullptr) {
-        SDL_GameControllerSetLED(m_GamepadState[controllerNumber].controller, r, g, b);
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (m_GamepadState[i].controller != nullptr && m_GamepadState[i].index == controllerNumber) {
+            SDL_GameControllerSetLED(m_GamepadState[i].controller, r, g, b);
+        }
     }
 #endif
 }
@@ -989,13 +1020,15 @@ void SdlInputHandler::setControllerLED(uint16_t controllerNumber, uint8_t r, uin
 void SdlInputHandler::setAdaptiveTriggers(uint16_t controllerNumber, DualSenseOutputReport *report){
 
 #if SDL_VERSION_ATLEAST(2, 0, 16)
-        // Make sure the controller number is within our supported count
-    if (controllerNumber < MAX_GAMEPADS &&
-        // and we have a valid controller
-        m_GamepadState[controllerNumber].controller != nullptr &&
-        // and it's a PS5 controller
-        SDL_GameControllerGetType(m_GamepadState[controllerNumber].controller) == SDL_CONTROLLER_TYPE_PS5) {
-        SDL_GameControllerSendEffect(m_GamepadState[controllerNumber].controller, report, sizeof(*report));
+    // Make sure the controller number is within our supported count
+    if (controllerNumber < MAX_GAMEPADS) {
+        for (int i = 0; i < MAX_GAMEPADS; i++) {
+            if (m_GamepadState[i].controller != nullptr &&
+                m_GamepadState[i].index == controllerNumber &&
+                SDL_GameControllerGetType(m_GamepadState[i].controller) == SDL_CONTROLLER_TYPE_PS5) {
+                SDL_GameControllerSendEffect(m_GamepadState[i].controller, report, sizeof(*report));
+            }
+        }
     }
 #endif
 
