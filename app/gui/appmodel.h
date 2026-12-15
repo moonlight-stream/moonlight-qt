@@ -49,9 +49,9 @@ public:
     virtual QHash<int, QByteArray> roleNames() const override;
 
 private slots:
-    void handleComputerStateChanged(NvComputer* computer);
+    void handleComputerStateChanged(QSharedPointer<NvComputer> computer);
 
-    void handleBoxArtLoaded(NvComputer* computer, NvApp app, QUrl image);
+    void handleBoxArtLoaded(QSharedPointer<NvComputer> computer, NvApp app, QUrl image);
 
 signals:
     void computerLost();
@@ -63,7 +63,7 @@ private:
 
     bool isAppCurrentlyVisible(const NvApp& app);
 
-    NvComputer* m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     BoxArtManager m_BoxArtManager;
     ComputerManager* m_ComputerManager;
     QVector<NvApp> m_VisibleApps, m_AllApps;

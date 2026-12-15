@@ -1,12 +1,12 @@
 #pragma once
 
+#include "backend/nvcomputer.h"
 #include "commandlineparser.h"
 
 #include <QObject>
 #include <QVariant>
 
 class ComputerManager;
-class NvComputer;
 
 namespace CliListApps
 {
@@ -26,7 +26,7 @@ public:
     Q_INVOKABLE bool isExecuted() const;
 
 private slots:
-    void onComputerFound(NvComputer *computer);
+    void onComputerFound(QSharedPointer<NvComputer> computer);
     void onComputerSeekTimeout();
 
 private:

@@ -7,7 +7,7 @@ ComputerSeeker::ComputerSeeker(ComputerManager *manager, QString computerName, Q
       m_TimeoutTimer(new QTimer(this))
 {
     // If we know this computer, send a WOL packet to wake it up in case it is asleep.
-    NvComputer* matchingComputer = findMatchingComputer();
+    QSharedPointer<NvComputer> matchingComputer = findMatchingComputer();
     if (matchingComputer) {
         matchingComputer->wake();
     }
@@ -35,7 +35,7 @@ void ComputerSeeker::start(int timeout)
     m_ComputerManager->startPolling();
 }
 
-void ComputerSeeker::onComputerUpdated(NvComputer *computer)
+void ComputerSeeker::onComputerUpdated(QSharedPointer<NvComputer> computer)
 {
     if (!m_TimeoutTimer->isActive()) {
         return;
@@ -47,7 +47,7 @@ void ComputerSeeker::onComputerUpdated(NvComputer *computer)
     }
 }
 
-bool ComputerSeeker::matchComputer(NvComputer *computer) const
+bool ComputerSeeker::matchComputer(QSharedPointer<NvComputer> computer) const
 {
     QString value = m_ComputerName.toLower();
 
@@ -65,19 +65,19 @@ bool ComputerSeeker::matchComputer(NvComputer *computer) const
     return false;
 }
 
-NvComputer* ComputerSeeker::findMatchingComputer() const
+QSharedPointer<NvComputer> ComputerSeeker::findMatchingComputer() const
 {
     const auto computers = m_ComputerManager->getComputers();
-    for (NvComputer* computer : computers) {
+    for (const QSharedPointer<NvComputer>& computer : computers) {
         if (this->matchComputer(computer)) {
             return computer;
         }
     }
 
-    return nullptr;
+    return QSharedPointer<NvComputer>();
 }
 
-bool ComputerSeeker::isOnline(NvComputer *computer) const
+bool ComputerSeeker::isOnline(QSharedPointer<NvComputer> computer) const
 {
     return computer->state == NvComputer::CS_ONLINE;
 }

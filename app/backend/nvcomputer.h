@@ -3,8 +3,10 @@
 #include "nvhttp.h"
 #include "nvaddress.h"
 
+#include <QMetaType>
 #include <QReadWriteLock>
 #include <QSettings>
+#include <QSharedPointer>
 #include <QVector>
 
 class CopySafeReadWriteLock : public QReadWriteLock
@@ -120,3 +122,5 @@ public:
 private:
     uint16_t externalPort;
 };
+
+Q_DECLARE_METATYPE(QSharedPointer<NvComputer>)

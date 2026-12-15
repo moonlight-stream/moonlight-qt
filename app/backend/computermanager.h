@@ -215,7 +215,6 @@ class ComputerManager : public QObject
 {
     Q_OBJECT
 
-    friend class DeferredHostDeletionTask;
     friend class PendingAddTask;
     friend class PendingPairingTask;
     friend class DelayedFlushThread;
@@ -235,23 +234,22 @@ public:
 
     QString generatePinString();
 
-    void pairHost(NvComputer* computer, QString pin);
+    void pairHost(QSharedPointer<NvComputer> computer, QString pin);
 
-    void quitRunningApp(NvComputer* computer);
+    void quitRunningApp(QSharedPointer<NvComputer> computer);
 
-    QVector<NvComputer*> getComputers();
+    QVector<QSharedPointer<NvComputer>> getComputers();
 
-    // computer is deleted inside this call
-    void deleteHost(NvComputer* computer);
+    void deleteHost(QSharedPointer<NvComputer> computer);
 
-    void renameHost(NvComputer* computer, QString name);
+    void renameHost(QSharedPointer<NvComputer> computer, QString name);
 
-    void clientSideAttributeUpdated(NvComputer* computer);
+    void clientSideAttributeUpdated(QSharedPointer<NvComputer> computer);
 
 signals:
-    void computerStateChanged(NvComputer* computer);
+    void computerStateChanged(QSharedPointer<NvComputer> computer);
 
-    void pairingCompleted(NvComputer* computer, QString error);
+    void pairingCompleted(QSharedPointer<NvComputer> computer, QString error);
 
     void computerAddCompleted(QVariant success, QVariant detectedPortBlocking);
 
@@ -260,23 +258,25 @@ signals:
 private slots:
     void handleAboutToQuit();
 
-    void handleComputerStateChanged(NvComputer* computer);
+    void handleComputerStateChanged(QSharedPointer<NvComputer> computer);
+
+    void handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error);
 
     void handleMdnsServiceResolved(MdnsPendingComputer* computer, QVector<QHostAddress>& addresses);
 
 private:
     void saveHosts();
 
-    void saveHost(NvComputer* computer);
+    void saveHost(QSharedPointer<NvComputer> computer);
 
     QHostAddress getBestGlobalAddressV6(QVector<QHostAddress>& addresses);
 
-    void startPollingComputer(NvComputer* computer);
+    void startPollingComputer(QSharedPointer<NvComputer> computer);
 
     StreamingPreferences* m_Prefs;
     int m_PollingRef;
     QReadWriteLock m_Lock;
-    QMap<QString, NvComputer*> m_KnownHosts;
+    QMap<QString, QSharedPointer<NvComputer>> m_KnownHosts;
     QMap<QString, ComputerPollingEntry*> m_PollEntries;
     QHash<QString, NvComputer> m_LastSerializedHosts; // Protected by m_DelayedFlushMutex
     QSharedPointer<QMdnsEngine::Server> m_MdnsServer;

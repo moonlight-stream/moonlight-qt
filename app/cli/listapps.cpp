@@ -31,11 +31,11 @@ public:
     };
 
     Event(Type type)
-        : type(type), computerManager(nullptr), computer(nullptr) {}
+        : type(type), computerManager(nullptr) {}
 
     Type type;
     ComputerManager *computerManager;
-    NvComputer *computer;
+    QSharedPointer<NvComputer> computer;
     QString errorMessage;
 };
 
@@ -96,7 +96,7 @@ public:
                     // Otherwise, it becomes complicated as we would have to guess whether ComputerManager
                     // would emit 1 signal (the list did not change) or 2 signals (indicating that the list has changed)
                     try {
-                        NvHTTP http{m_Computer};
+                        NvHTTP http{m_Computer.data()};
 
                         const auto appList = http.getAppList();
                         m_Arguments.isPrintCSV() ? printAppsCSV(appList) : printApps(appList);
@@ -152,7 +152,7 @@ public:
     QString m_ComputerName;
     ComputerSeeker *m_ComputerSeeker;
     BoxArtManager *m_BoxArtManager;
-    NvComputer *m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     State m_State;
     ListCommandLineParser m_Arguments;
 };
@@ -185,7 +185,7 @@ bool Launcher::isExecuted() const
     return d->m_State != StateInit;
 }
 
-void Launcher::onComputerFound(NvComputer *computer)
+void Launcher::onComputerFound(QSharedPointer<NvComputer> computer)
 {
     Q_D(Launcher);
     Event event(Event::ComputerFound);

@@ -12,22 +12,22 @@ AppModel::AppModel(QObject *parent)
 void AppModel::initialize(ComputerManager* computerManager, QString computerUuid, bool showHiddenGames)
 {
     m_ComputerManager = computerManager;
-    m_Computer = nullptr;
+    m_Computer.clear();
     m_CurrentGameId = 0;
     m_ShowHiddenGames = showHiddenGames;
     connect(m_ComputerManager, &ComputerManager::computerStateChanged,
             this, &AppModel::handleComputerStateChanged);
 
-    const QVector<NvComputer*> computers = m_ComputerManager->getComputers();
-    for (NvComputer* computer : computers) {
+    const QVector<QSharedPointer<NvComputer>> computers = m_ComputerManager->getComputers();
+    for (const QSharedPointer<NvComputer>& computer : computers) {
         if (computer->uuid == computerUuid) {
             m_Computer = computer;
             break;
         }
     }
 
-    Q_ASSERT(m_Computer != nullptr);
-    if (m_Computer == nullptr) {
+    Q_ASSERT(!m_Computer.isNull());
+    if (m_Computer.isNull()) {
         return;
     }
 
@@ -275,7 +275,7 @@ void AppModel::setAppDirectLaunch(int appIndex, bool directLaunch)
     m_ComputerManager->clientSideAttributeUpdated(m_Computer);
 }
 
-void AppModel::handleComputerStateChanged(NvComputer* computer)
+void AppModel::handleComputerStateChanged(QSharedPointer<NvComputer> computer)
 {
     // Ignore updates for computers that aren't ours
     if (computer != m_Computer) {
@@ -326,7 +326,7 @@ void AppModel::handleComputerStateChanged(NvComputer* computer)
     }
 }
 
-void AppModel::handleBoxArtLoaded(NvComputer* computer, NvApp app, QUrl /* image */)
+void AppModel::handleBoxArtLoaded(QSharedPointer<NvComputer> computer, NvApp app, QUrl /* image */)
 {
     Q_ASSERT(computer == m_Computer);
 

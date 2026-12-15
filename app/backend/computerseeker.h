@@ -1,9 +1,10 @@
 #pragma once
 
+#include "nvcomputer.h"
+
 #include <QObject>
 
 class ComputerManager;
-class NvComputer;
 class QTimer;
 
 class ComputerSeeker : public QObject
@@ -15,17 +16,17 @@ public:
     void start(int timeout);
 
 signals:
-    void computerFound(NvComputer *computer);
+    void computerFound(QSharedPointer<NvComputer> computer);
     void errorTimeout();
 
 private slots:
-    void onComputerUpdated(NvComputer *computer);
+    void onComputerUpdated(QSharedPointer<NvComputer> computer);
     void onTimeout();
 
 private:
-    bool matchComputer(NvComputer *computer) const;
-    NvComputer* findMatchingComputer() const;
-    bool isOnline(NvComputer *computer) const;
+    bool matchComputer(QSharedPointer<NvComputer> computer) const;
+    QSharedPointer<NvComputer> findMatchingComputer() const;
+    bool isOnline(QSharedPointer<NvComputer> computer) const;
 
 private:
     ComputerManager *m_ComputerManager;

@@ -22,7 +22,7 @@ BoxArtManager::BoxArtManager(QObject *parent) :
 }
 
 QString
-BoxArtManager::getFilePathForBoxArt(NvComputer* computer, int appId)
+BoxArtManager::getFilePathForBoxArt(QSharedPointer<NvComputer> computer, int appId)
 {
     QDir dir = m_BoxArtDir;
 
@@ -43,7 +43,7 @@ class NetworkBoxArtLoadTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    NetworkBoxArtLoadTask(BoxArtManager* boxArtManager, NvComputer* computer, NvApp& app)
+    NetworkBoxArtLoadTask(BoxArtManager* boxArtManager, QSharedPointer<NvComputer> computer, NvApp& app)
         : m_Bam(boxArtManager),
           m_Computer(computer),
           m_App(app)
@@ -53,7 +53,7 @@ public:
     }
 
 signals:
-    void boxArtFetchCompleted(NvComputer* computer, NvApp app, QUrl image);
+    void boxArtFetchCompleted(QSharedPointer<NvComputer> computer, NvApp app, QUrl image);
 
 private:
     void run()
@@ -67,11 +67,11 @@ private:
     }
 
     BoxArtManager* m_Bam;
-    NvComputer* m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     NvApp m_App;
 };
 
-QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
+QUrl BoxArtManager::loadBoxArt(QSharedPointer<NvComputer> computer, NvApp& app)
 {
     // Try to open the cached file if it exists and contains data
     QFile cacheFile(getFilePathForBoxArt(computer, app.id));
@@ -89,7 +89,7 @@ QUrl BoxArtManager::loadBoxArt(NvComputer* computer, NvApp& app)
     return QUrl("qrc:/res/no_app_image.png");
 }
 
-void BoxArtManager::deleteBoxArt(NvComputer* computer)
+void BoxArtManager::deleteBoxArt(QSharedPointer<NvComputer> computer)
 {
     QDir dir(Path::getBoxArtCacheDir());
 
@@ -99,16 +99,16 @@ void BoxArtManager::deleteBoxArt(NvComputer* computer)
     }
 }
 
-void BoxArtManager::handleBoxArtLoadComplete(NvComputer* computer, NvApp app, QUrl image)
+void BoxArtManager::handleBoxArtLoadComplete(QSharedPointer<NvComputer> computer, NvApp app, QUrl image)
 {
     if (!image.isEmpty()) {
         emit boxArtLoadComplete(computer, app, image);
     }
 }
 
-QUrl BoxArtManager::loadBoxArtFromNetwork(NvComputer* computer, int appId)
+QUrl BoxArtManager::loadBoxArtFromNetwork(QSharedPointer<NvComputer> computer, int appId)
 {
-    NvHTTP http(computer);
+    NvHTTP http(computer.data());
 
     QString cachePath = getFilePathForBoxArt(computer, appId);
     QImage image;

@@ -1,10 +1,11 @@
 #pragma once
 
+#include "backend/nvcomputer.h"
+
 #include <QObject>
 #include <QVariant>
 
 class ComputerManager;
-class NvComputer;
 class Session;
 class StreamingPreferences;
 
@@ -36,8 +37,8 @@ signals:
     void appQuitRequired(QString appName);
 
 private slots:
-    void onComputerFound(NvComputer *computer);
-    void onComputerUpdated(NvComputer *computer);
+    void onComputerFound(QSharedPointer<NvComputer> computer);
+    void onComputerUpdated(QSharedPointer<NvComputer> computer);
     void onTimeout();
     void onQuitAppCompleted(QVariant error);
 
