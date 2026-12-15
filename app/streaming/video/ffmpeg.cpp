@@ -2080,13 +2080,18 @@ void FFmpegVideoDecoder::decoderThreadProc()
                 else {
                     char errorstring[512];
 
-                    // FIXME: Should we pop an entry off m_FrameInfoQueue here?
-
                     av_strerror(err, errorstring, sizeof(errorstring));
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "avcodec_receive_frame() failed: %s (frame %d)",
                                 errorstring,
                                 !m_FrameInfoQueue.isEmpty() ? m_FrameInfoQueue.head().frameNumber : -1);
+
+                    // Keep frame accounting in sync so we don't permanently skew
+                    // m_FrameInfoQueue or spin without waiting for new input.
+                    m_FramesOut++;
+                    if (!m_FrameInfoQueue.isEmpty()) {
+                        m_FrameInfoQueue.dequeue();
+                    }
 
                     if (++m_ConsecutiveFailedDecodes == FAILED_DECODES_RESET_THRESHOLD) {
                         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
