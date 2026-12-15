@@ -268,6 +268,7 @@ public:
         if (!m_FormatDesc || !CMVideoFormatDescriptionMatchesImageBuffer(m_FormatDesc, pixBuf)) {
             if (m_FormatDesc != nullptr) {
                 CFRelease(m_FormatDesc);
+                m_FormatDesc = nullptr;
             }
             status = CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault,
                                                                   pixBuf, &m_FormatDesc);
