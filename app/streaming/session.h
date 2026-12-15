@@ -147,6 +147,10 @@ signals:
 private:
     void exec();
 
+    void handleConnectionTerminated(int errorCode);
+
+    void dispatchDeferredCleanup();
+
     bool startConnectionAsync();
 
     bool validateLaunch(SDL_Window* testWindow);
@@ -257,6 +261,7 @@ private:
     Uint32 m_FullScreenFlag;
     QQuickWindow* m_QtWindow;
     bool m_UnexpectedTermination;
+    int m_TerminationErrorCode;
     SdlInputHandler* m_InputHandler;
     int m_MouseEmulationRefCount;
     int m_FlushingWindowEventsRef;
