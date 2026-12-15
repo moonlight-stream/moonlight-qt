@@ -1375,7 +1375,7 @@ void Session::getWindowDimensions(int desiredWidth, int desiredHeight, bool only
         float ddpi;
         if (SDL_GetDisplayDPI(displayIndex, &ddpi, nullptr, nullptr) == 0) {
             // Don't allow scaling below 50% to avoid bogus DPI EDID data
-            float scale = SDL_max(ddpi, 0.48f) / 96.0f;
+            float scale = SDL_max(ddpi, 48.0f) / 96.0f;
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "DPI scaling factor: %.02f", scale);
 
             desiredWidth = (int)SDL_roundf(desiredWidth * scale) & ~0x1;    // even width
