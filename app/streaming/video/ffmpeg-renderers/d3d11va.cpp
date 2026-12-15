@@ -64,6 +64,7 @@ D3D11VARenderer::D3D11VARenderer(int decoderSelectionPass)
       m_DecoderSelectionPass(decoderSelectionPass),
       m_DevicesWithFL11Support(0),
       m_DevicesWithCodecSupport(0),
+      m_DecodeTextureArraySize(0),
       m_SwapChainColorTrc(AVCOL_TRC_UNSPECIFIED),
       m_AllowTearing(false),
       m_OverlayLock(0),
@@ -119,6 +120,7 @@ D3D11VARenderer::~D3D11VARenderer()
     m_SwapChain.Reset();
 
     m_RenderSharedTextureArray.Reset();
+    m_DecodeTextureArray.Reset();
 
     av_buffer_unref(&m_HwDeviceContext);
     m_DecodeDevice.Reset();
@@ -764,6 +766,11 @@ bool D3D11VARenderer::prepareDecoderContextInGetFormat(AVCodecContext *context, 
 
 void D3D11VARenderer::renderFrame(AVFrame* frame)
 {
+    // Skip frames from a superseded decoder texture pool
+    if (!frame->hw_frames_ctx || (ID3D11Texture2D*)frame->data[0] != m_DecodeTextureArray.Get()) {
+        return;
+    }
+
     // Acquire the context lock for rendering to prevent concurrent
     // access from inside FFmpeg's decoding code
     if (m_DecodeDevice == m_RenderDevice) {
@@ -1051,10 +1058,19 @@ void D3D11VARenderer::renderVideo(AVFrame* frame)
         }
     }
     else {
+        UINT textureIndex = (UINT)(uintptr_t)frame->data[1];
+        SDL_assert(textureIndex < m_DecodeTextureArraySize);
+        if (textureIndex >= m_DecodeTextureArraySize || m_VideoTextureResourceViews.empty()) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Unexpected texture index: %u",
+                         textureIndex);
+            return;
+        }
+
         // Copy this frame into our video texture
         m_RenderDeviceContext->CopySubresourceRegion1(m_VideoTexture.Get(), 0, 0, 0, 0,
                                                       m_RenderSharedTextureArray.Get(),
-                                                      (int)(intptr_t)frame->data[1],
+                                                      textureIndex,
                                                       nullptr, D3D11_COPY_DISCARD);
 
         // SRV 0 is always mapped to the video texture
@@ -1772,6 +1788,19 @@ bool D3D11VARenderer::setupSwapchainDependentResources()
 bool D3D11VARenderer::setupFrameRenderingResources(AVHWFramesContext* framesContext)
 {
     auto d3d11vaFramesContext = (AVD3D11VAFramesContext*)framesContext->hwctx;
+    D3D11_TEXTURE2D_DESC textureDesc;
+    bool success = false;
+
+    // Acquire the render lock to synchronize with renderFrame() if get_format()
+    // is called mid-stream to recreate the decoder texture pool.
+    acquireRenderLock();
+
+    m_DecodeTextureArray.Reset();
+    m_DecodeTextureArraySize = 0;
+    m_RenderSharedTextureArray.Reset();
+    m_VideoTexture.Reset();
+    m_VideoTextureResourceViews.clear();
+    m_VideoVertexBuffer.Reset();
 
     // Open the decoder texture array on the renderer device if we're using separate devices
     if (m_DecodeDevice != m_RenderDevice) {
@@ -1782,7 +1811,7 @@ bool D3D11VARenderer::setupFrameRenderingResources(AVHWFramesContext* framesCont
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "ID3D11Texture2D::QueryInterface(IDXGIResource1) failed: %x",
                          hr);
-            return false;
+            goto Exit;
         }
 
         HANDLE sharedHandle;
@@ -1791,7 +1820,7 @@ bool D3D11VARenderer::setupFrameRenderingResources(AVHWFramesContext* framesCont
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "IDXGIResource1::CreateSharedHandle() failed: %x",
                          hr);
-            return false;
+            goto Exit;
         }
 
         hr = m_RenderDevice->OpenSharedResource1(sharedHandle, IID_PPV_ARGS(&m_RenderSharedTextureArray));
@@ -1800,33 +1829,45 @@ bool D3D11VARenderer::setupFrameRenderingResources(AVHWFramesContext* framesCont
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "ID3D11Device1::OpenSharedResource1() failed: %x",
                          hr);
-            return false;
+            goto Exit;
         }
     }
     else {
-        d3d11vaFramesContext->texture_infos->texture->AddRef();
-        m_RenderSharedTextureArray.Attach(d3d11vaFramesContext->texture_infos->texture);
+        m_RenderSharedTextureArray = d3d11vaFramesContext->texture_infos->texture;
     }
 
     // Query the format of the underlying texture array
-    D3D11_TEXTURE2D_DESC textureDesc;
     m_RenderSharedTextureArray->GetDesc(&textureDesc);
     m_TextureFormat = textureDesc.Format;
 
     if (m_BindDecoderOutputTextures) {
         // Create SRVs for all textures in the decoder pool
         if (!setupTexturePoolViews(framesContext)) {
-            return false;
+            goto Exit;
         }
     }
     else {
         // Create our internal texture to copy and render
         if (!setupVideoTexture(framesContext)) {
-            return false;
+            goto Exit;
         }
     }
 
-    return true;
+    m_DecodeTextureArray = d3d11vaFramesContext->texture_infos->texture;
+    m_DecodeTextureArraySize = textureDesc.ArraySize;
+    success = true;
+
+Exit:
+    if (!success) {
+        m_DecodeTextureArray.Reset();
+        m_DecodeTextureArraySize = 0;
+        m_RenderSharedTextureArray.Reset();
+        m_VideoTexture.Reset();
+        m_VideoTextureResourceViews.clear();
+    }
+
+    releaseRenderLock();
+    return success;
 }
 
 std::vector<DXGI_FORMAT> D3D11VARenderer::getVideoTextureSRVFormats()
