@@ -51,11 +51,12 @@ Item {
 
     function quitStarting()
     {
-        // Avoid the push transition animation
-        var component = Qt.createComponent("QuitSegue.qml")
-        stackView.replace(stackView.currentItem, component.createObject(stackView, {"appName": appName}), StackView.Immediate)
+        // Keep this view alive to receive sessionFinished and readyForDeletion.
+        stageText = qsTr("Quitting %1...").arg(appName)
+        stageSpinner.visible = true
+        stageLabel.visible = true
 
-        // Show the Qt window again to show quit segue
+        // Show the Qt window again to display quit progress
         window.visible = true
     }
 
