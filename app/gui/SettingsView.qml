@@ -1812,6 +1812,7 @@ Flickable {
                                 break
                             }
                         }
+                        recalculateWidth()
                     }
 
                     id: packetSizeComboBox
