@@ -179,7 +179,7 @@ PlVkRenderer::~PlVkRenderer()
     }
 
     {
-        // Hold DRM master in case the Vulkan implmentation wants to restore DRM state
+        // Hold DRM master in case the Vulkan implementation wants to restore DRM state
         DrmMasterLocker locker;
 
         pl_renderer_destroy(&m_Renderer);
