@@ -125,6 +125,7 @@ private:
     int m_FramesOut;
 
     int m_LastFrameNumber;
+    uint32_t m_LastReceivedBytes;
     int m_StreamFps;
     int m_OriginalVideoWidth;
     int m_OriginalVideoHeight;
