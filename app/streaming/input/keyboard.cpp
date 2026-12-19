@@ -39,6 +39,10 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         SDL_PushEvent(&event);
         break;
 
+    case KeyComboOpenSettings:
+        Session::get()->disconnectToSettings();
+        break;
+
     case KeyComboUngrabInput:
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Detected mouse capture toggle combo");

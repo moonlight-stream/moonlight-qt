@@ -241,6 +241,11 @@ ApplicationWindow {
         }
     }
 
+    function openSettings()
+    {
+        navigateTo("qrc:/gui/SettingsView.qml", SettingsView)
+    }
+
     header: ToolBar {
         id: toolBar
         height: 60
@@ -434,7 +439,7 @@ ApplicationWindow {
 
                 iconSource:  "qrc:/res/settings.svg"
 
-                onClicked: navigateTo("qrc:/gui/SettingsView.qml", SettingsView)
+                onClicked: openSettings()
 
                 Keys.onDownPressed: {
                     stackView.currentItem.forceActiveFocus(Qt.TabFocus)

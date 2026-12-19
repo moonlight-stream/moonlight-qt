@@ -28,6 +28,7 @@
 #define SDL_CODE_GAMECONTROLLER_SET_MOTION_EVENT_STATE 103
 #define SDL_CODE_GAMECONTROLLER_SET_CONTROLLER_LED 104
 #define SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS 105
+#define SDL_CODE_DISCONNECT_TO_SETTINGS 106
 
 #include <openssl/rand.h>
 
@@ -1264,6 +1265,7 @@ private:
     {
         // Only quit the running app if our session terminated gracefully
         bool shouldQuit =
+                !m_Session->m_OpenSettingsAfterStream &&
                 !m_Session->m_UnexpectedTermination &&
                 m_Session->m_Preferences->quitAppAfter;
 
@@ -1272,7 +1274,7 @@ private:
             emit m_Session->quitStarting();
         }
         else {
-            emit m_Session->sessionFinished(m_Session->m_PortTestResults);
+            emit m_Session->sessionFinished(m_Session->m_PortTestResults, m_Session->m_OpenSettingsAfterStream);
         }
 
         // The video decoder must already be destroyed, since it could
@@ -1295,7 +1297,7 @@ private:
             }
 
             // Session is finished now
-            emit m_Session->sessionFinished(m_Session->m_PortTestResults);
+            emit m_Session->sessionFinished(m_Session->m_PortTestResults, false);
         }
 
         // Exit the entire program if requested
@@ -1777,7 +1779,15 @@ void Session::setShouldExit(bool quitHostApp)
     m_ShouldExit = true;
 }
 
-void Session::start()
+void Session::disconnectToSettings()
+{
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_DISCONNECT_TO_SETTINGS;
+    SDL_PushEvent(&event);
+}
+
+void Session::start(bool enableSettingsShortcut)
 {
     // Wait for any old session to finish cleanup
     s_ActiveSessionSemaphore.acquire();
@@ -1787,7 +1797,7 @@ void Session::start()
 
     // Initialize the gamepad code with our preferences
     // NB: m_InputHandler must be initialize before starting the connection.
-    m_InputHandler = new SdlInputHandler(*m_Preferences, m_StreamConfig.width, m_StreamConfig.height);
+    m_InputHandler = new SdlInputHandler(*m_Preferences, m_StreamConfig.width, m_StreamConfig.height, enableSettingsShortcut);
 
     // Kick off the async connection thread then return to the caller to pump the event loop
     auto thread = new AsyncConnectionStartThread(this);
@@ -2035,6 +2045,10 @@ void Session::exec()
 
         case SDL_USEREVENT:
             switch (event.user.code) {
+            case SDL_CODE_DISCONNECT_TO_SETTINGS:
+                m_OpenSettingsAfterStream = true;
+                goto DispatchDeferredCleanup;
+
             case SDL_CODE_FRAME_READY:
                 if (m_VideoDecoder != nullptr) {
                     m_VideoDecoder->renderFrameOnMainThread();
