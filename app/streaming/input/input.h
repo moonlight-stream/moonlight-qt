@@ -87,7 +87,7 @@ struct DualSenseOutputReport{
 class SdlInputHandler
 {
 public:
-    explicit SdlInputHandler(StreamingPreferences& prefs, int streamWidth, int streamHeight);
+    explicit SdlInputHandler(StreamingPreferences& prefs, int streamWidth, int streamHeight, bool enableSettingsShortcut);
 
     ~SdlInputHandler();
 
@@ -161,6 +161,7 @@ public:
 private:
     enum KeyCombo {
         KeyComboQuit,
+        KeyComboOpenSettings,
         KeyComboUngrabInput,
         KeyComboToggleFullScreen,
         KeyComboToggleStatsOverlay,
