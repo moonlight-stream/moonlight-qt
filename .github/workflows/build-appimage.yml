@@ -18,7 +18,7 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: 'recursive'
           fetch-depth: 1
@@ -39,7 +39,7 @@ jobs:
           echo "$PWD/dep_root/bin" >> "${GITHUB_PATH}"
 
       - name: Checkout libusb
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: libusb/libusb
           ref: v1.0.30
@@ -55,7 +55,7 @@ jobs:
           sudo ldconfig
 
       - name: Checkout SDL3
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: libsdl-org/SDL
           ref: e02f6860c2290c527e01edbcd0647add4863ab33
@@ -70,7 +70,7 @@ jobs:
           sudo cmake --install build
 
       - name: Checkout sdl2-compat
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: libsdl-org/sdl2-compat
           ref: 70eb2f9ca687eefa25400b2d1cca5c7a835da98f
@@ -84,7 +84,7 @@ jobs:
           sudo cmake --install build
 
       - name: Checkout SDL_ttf
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: libsdl-org/SDL_ttf
           ref: a883e490e30fb44a5336ea3dcb990c6982c5216f
@@ -100,7 +100,7 @@ jobs:
           sudo make install
 
       - name: Checkout libva
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: intel/libva
           ref: 2.24.1
@@ -115,7 +115,7 @@ jobs:
           sudo make install
 
       - name: Checkout libplacebo
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: haasn/libplacebo
           ref: v7.387.0
@@ -142,7 +142,7 @@ jobs:
           popd
 
       - name: Checkout FFmpeg
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: FFmpeg/FFmpeg
           ref: n9.1
@@ -162,7 +162,7 @@ jobs:
           sudo make install
 
       - name: Checkout OpenSSL
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: openssl/openssl
           ref: openssl-3.5.10
