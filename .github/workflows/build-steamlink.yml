@@ -18,13 +18,13 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: 'recursive'
           fetch-depth: 1
 
       - name: Checkout Steam Link SDK
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ValveSoftware/steamlink-sdk
           path: steamlink-sdk
