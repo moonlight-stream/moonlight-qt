@@ -120,7 +120,7 @@ CenteredGridView {
             anchors.fill: appIcon
             anchors.margins: -3
             color: "transparent"
-            border.color: Material.color(Material.LightBlue, Material.Shade200)
+            border.color: Material.accent
             border.width: 3
             visible: highlighted
             opacity: highlighted ? 1 : 0.1
