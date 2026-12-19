@@ -116,6 +116,20 @@ CenteredGridView {
             ToolTip.visible: (parent.hovered || parent.highlighted) && (!appNameText || appNameText.truncated)
         }
 
+        Rectangle {
+            anchors.fill: appIcon
+            anchors.margins: -3
+            color: "transparent"
+            border.color: Material.color(Material.LightBlue, Material.Shade200)
+            border.width: 3
+            visible: highlighted
+            opacity: highlighted ? 1 : 0.1
+
+            Behavior on opacity {
+                NumberAnimation { from: 0.1; duration: highlighted ? 250 : 0 }
+            }
+        }
+
         Loader {
             active: model.running
             asynchronous: true
