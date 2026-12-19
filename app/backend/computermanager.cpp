@@ -677,10 +677,13 @@ public:
     {
         connect(this, &PendingQuitTask::quitAppFailed,
                 computerManager, &ComputerManager::quitAppCompleted);
+        connect(this, &PendingQuitTask::quitAppSucceeded,
+                computerManager, &ComputerManager::handleComputerStateChanged);
     }
 
 signals:
     void quitAppFailed(QString error);
+    void quitAppSucceeded(QSharedPointer<NvComputer> computer);
 
 private:
     void run()
@@ -691,6 +694,13 @@ private:
             if (m_Computer->currentGameId != 0) {
                 http.quitApp();
             }
+
+            {
+                QWriteLocker lock(&m_Computer->lock);
+                m_Computer->currentGameId = 0;
+            }
+
+            emit quitAppSucceeded(m_Computer);
         } catch (const GfeHttpResponseException& e) {
             {
                 QWriteLocker lock(&m_Computer->lock);
