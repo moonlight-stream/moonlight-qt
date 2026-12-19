@@ -62,6 +62,19 @@
   ],
   "packageRules": [
     {
+      "description": "Disable Ubuntu runner updates (intentionally pinned)",
+      "matchManagers": [
+        "github-actions"
+      ],
+      "matchDatasources": [
+        "github-runners"
+      ],
+      "matchPackageNames": [
+        "ubuntu"
+      ],
+      "enabled": false
+    },
+    {
       "description": "Group WiX Toolset SDK and extension updates together",
       "matchManagers": [
         "nuget"
