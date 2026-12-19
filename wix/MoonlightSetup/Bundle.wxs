@@ -64,8 +64,8 @@
                   DetectCondition="VCREDIST_14_x64 &gt;= v$(var.VCREDIST_VER)"
                   InstallArguments="/install /quiet /norestart">
 
-        <ExePackagePayload Description="Microsoft Visual C++ 2015-2022 Redistributable - x64"
-                           ProductName="Microsoft Visual C++ 2015-2022 Redistributable - x64"
+        <ExePackagePayload Description="Microsoft Visual C++ v14 Redistributable (x64)"
+                           ProductName="Microsoft Visual C++ v14 Redistributable (x64)"
                            Size="$(var.VCREDIST_X64_SIZE)"
                            Version="$(var.VCREDIST_VER)"
                            Hash="$(var.VCREDIST_X64_SHA512)"
@@ -84,8 +84,8 @@
                   DetectCondition="VCREDIST_14_ARM64 &gt;= v$(var.VCREDIST_VER)"
                   InstallArguments="/install /quiet /norestart">
 
-        <ExePackagePayload Description="Microsoft Visual C++ 2015-2022 Redistributable - ARM64"
-                           ProductName="Microsoft Visual C++ 2015-2022 Redistributable - ARM64"
+        <ExePackagePayload Description="Microsoft Visual C++ v14 Redistributable (ARM64)"
+                           ProductName="Microsoft Visual C++ v14 Redistributable (ARM64)"
                            Size="$(var.VCREDIST_ARM64_SIZE)"
                            Version="$(var.VCREDIST_VER)"
                            Hash="$(var.VCREDIST_ARM64_SHA512)"
