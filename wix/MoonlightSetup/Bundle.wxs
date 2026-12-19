@@ -96,6 +96,15 @@
         <ExitCode Value="1638" Behavior="success" />
       </ExePackage>
 
+      <MsiPackage Id="GameInputRedist"
+                  SourceFile="$(var.GameInputRedistMsi)"
+                  Name="GameInputRedist.msi"
+                  Cache="remove"
+                  Compressed="yes"
+                  Permanent="yes"
+                  Vital="no"
+                  InstallCondition="WindowsBuildNumber &gt;= 18362" />
+
       <MsiPackage Id="Moonlight_x64"
                   SourceFile="$(env.BUILD_ROOT)\build-x64-$(env.BUILD_CONFIG)\Moonlight.msi"
                   Name="Moonlight_x64.msi"
