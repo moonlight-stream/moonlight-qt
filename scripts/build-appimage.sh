@@ -137,6 +137,11 @@ pushd $INSTALLER_FOLDER
 # software decoding. The host always provides libva on systems where VA-API is
 # usable, so link against it at runtime instead (the AppRun shim above keeps a
 # bundled last-resort copy for hosts without libva).
+LIBUSB_DEPLOY_ARGS=
+if [ -f /usr/local/lib/libusb-1.0.so.0 ]; then
+  LIBUSB_DEPLOY_ARGS="--library=/usr/local/lib/libusb-1.0.so.0"
+fi
+
 OPENSSL_DEPLOY_ARGS=
 if [ -f /usr/local/lib/libssl.so.3 ] && [ -f /usr/local/lib/libcrypto.so.3 ]; then
   OPENSSL_DEPLOY_ARGS="--library=/usr/local/lib/libssl.so.3 --library=/usr/local/lib/libcrypto.so.3"
@@ -144,6 +149,7 @@ fi
 
 $LINUXDEPLOY --appdir $DEPLOY_FOLDER \
   --library=/usr/local/lib/libSDL3.so.0 \
+  $LIBUSB_DEPLOY_ARGS \
   $OPENSSL_DEPLOY_ARGS \
   --plugin qt \
   --custom-apprun $APP_RUN \
@@ -165,6 +171,13 @@ ln -sf "$BUNDLED_LIBCRYPTO" "$DEPLOY_FOLDER/usr/lib/libcrypto.so"
 
 [ -f "$DEPLOY_FOLDER/usr/plugins/tls/libqopensslbackend.so" ] || \
   fail "Qt OpenSSL TLS backend plugin was not bundled!"
+
+if [ -f /usr/local/lib/libusb-1.0.so.0 ]; then
+  libusb_syms() { LC_ALL=C nm -D --defined-only -P "$1" 2>/dev/null | awk '$1 ~ /^libusb_/ {print $1}' | sort -u; }
+  [ -f "$DEPLOY_FOLDER/usr/lib/libusb-1.0.so.0" ] || fail "libusb-1.0.so.0 was not bundled in AppImage!"
+  [ "$(libusb_syms "$DEPLOY_FOLDER/usr/lib/libusb-1.0.so.0")" = "$(libusb_syms /usr/local/lib/libusb-1.0.so.0)" ] || \
+    fail "Bundled libusb-1.0.so.0 does not match /usr/local/lib/libusb-1.0.so.0!"
+fi
 
 if [ -f /usr/local/lib/libssl.so.3 ] && [ -f /usr/local/lib/libcrypto.so.3 ]; then
   openssl_nodes() { LC_ALL=C readelf -V "$1" 2>/dev/null | grep -oE 'OPENSSL_[0-9]+\.[0-9]+\.[0-9]+' | sort -u; }

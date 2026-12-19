@@ -7,7 +7,7 @@ import shutil
 
 ORGANIZATION = "moonlight-stream"
 PREBUILT_REPO = "moonlight-qt-deps"
-TAG = "v25"
+TAG = "v26"
 
 def get_platform_config():
     system = platform.system()

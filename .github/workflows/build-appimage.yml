@@ -38,6 +38,22 @@ jobs:
           echo "DEP_ROOT=$PWD/dep_root" >> "${GITHUB_ENV}"
           echo "$PWD/dep_root/bin" >> "${GITHUB_PATH}"
 
+      - name: Checkout libusb
+        uses: actions/checkout@v5
+        with:
+          repository: libusb/libusb
+          ref: v1.0.30
+          path: deps/libusb
+
+      - name: Build libusb
+        working-directory: deps/libusb
+        run: |
+          ./bootstrap.sh
+          ./configure --disable-static
+          make -j$(nproc)
+          sudo make install
+          sudo ldconfig
+
       - name: Checkout SDL3
         uses: actions/checkout@v5
         with:
@@ -48,7 +64,8 @@ jobs:
       - name: Build SDL3
         working-directory: deps/SDL
         run: |
-          cmake -DSDL_KMSDRM=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_INSTALL_DOCS=OFF -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON -S . -B build
+          cmake -DSDL_KMSDRM=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_INSTALL_DOCS=OFF -DSDL_HIDAPI_LIBUSB=ON -DSDL_HIDAPI_LIBUSB_SHARED=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON -S . -B build
+          grep -rqE '#define[[:space:]]+SDL_LIBUSB_DYNAMIC[[:space:]]+"libusb-1\.0\.so\.0"' build/include-config-*
           cmake --build build -j
           sudo cmake --install build
 
