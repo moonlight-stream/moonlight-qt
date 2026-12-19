@@ -1,0 +1,159 @@
+{
+  "$schema": "https://docs.renovatebot.com/renovate-schema.json",
+  "extends": [
+    "config:recommended",
+    "schedule:daily"
+  ],
+  "dependencyDashboard": false,
+  "enabledManagers": [
+    "git-submodules",
+    "github-actions",
+    "nuget",
+    "custom.regex"
+  ],
+  "git-submodules": {
+    "enabled": true
+  },
+  "nuget": {
+    "managerFilePatterns": [
+      "/\\.wixproj$/"
+    ]
+  },
+  "customManagers": [
+    {
+      "customType": "regex",
+      "description": "Update prebuilt dependency archive tag in setup-deps scripts",
+      "managerFilePatterns": [
+        "setup-deps.py",
+        "setup-deps.ps1"
+      ],
+      "matchStrings": [
+        "(?:TAG|\\$Tag)\\s*=\\s*\"(?<currentValue>v\\d+)\""
+      ],
+      "depNameTemplate": "moonlight-stream/moonlight-qt-deps",
+      "datasourceTemplate": "github-releases",
+      "versioningTemplate": "regex:^v(?<major>\\d+)$"
+    },
+    {
+      "customType": "regex",
+      "description": "Update tag-pinned GitHub repositories in AppImage workflow",
+      "managerFilePatterns": [
+        ".github/workflows/build-appimage.yml"
+      ],
+      "matchStrings": [
+        "repository:\\s*(?<depName>[^\\s]+)\\s*\\n\\s*ref:\\s*(?<currentValue>[^\\s#]*\\.[^\\s#]*)"
+      ],
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "semver"
+    },
+    {
+      "customType": "regex",
+      "description": "Update dav1d version in AppImage workflow",
+      "managerFilePatterns": [
+        ".github/workflows/build-appimage.yml"
+      ],
+      "matchStrings": [
+        "DAV1D_VER:\\s*(?<currentValue>[^\\s#]+)"
+      ],
+      "depNameTemplate": "videolan/dav1d",
+      "datasourceTemplate": "github-tags",
+      "versioningTemplate": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    }
+  ],
+  "packageRules": [
+    {
+      "description": "Group WiX Toolset SDK and extension updates together",
+      "matchManagers": [
+        "nuget"
+      ],
+      "matchPackageNames": [
+        "/^WixToolset\\./"
+      ],
+      "groupName": "WiX Toolset"
+    },
+    {
+      "description": "Disable SDL_ttf updates (intentionally tracks unreleased commits)",
+      "matchDatasources": [
+        "github-tags"
+      ],
+      "matchPackageNames": [
+        "libsdl-org/SDL_ttf"
+      ],
+      "enabled": false
+    },
+    {
+      "description": "Track FFmpeg release tags (nX.Y / nX.Y.Z)",
+      "matchDatasources": [
+        "github-tags"
+      ],
+      "matchPackageNames": [
+        "FFmpeg/FFmpeg"
+      ],
+      "versioning": "regex:^n(?<major>\\d+)\\.(?<minor>\\d+)(?:\\.(?<patch>\\d+))?$"
+    },
+    {
+      "description": "Track OpenSSL 3.5.x LTS release tags",
+      "matchDatasources": [
+        "github-tags"
+      ],
+      "matchPackageNames": [
+        "openssl/openssl"
+      ],
+      "versioning": "regex:^openssl-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$",
+      "allowedVersions": "/^openssl-3\\.5\\./"
+    },
+    {
+      "description": "Track libplacebo release tags (vX.Y.Z)",
+      "matchDatasources": [
+        "github-tags"
+      ],
+      "matchPackageNames": [
+        "haasn/libplacebo"
+      ],
+      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "description": "Track libusb v1.X.Y release tags",
+      "matchDatasources": [
+        "github-tags"
+      ],
+      "matchPackageNames": [
+        "libusb/libusb"
+      ],
+      "versioning": "regex:^v(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$",
+      "allowedVersions": "/^v1\\./"
+    },
+    {
+      "description": "Track libva release tags (X.Y.Z)",
+      "matchDatasources": [
+        "github-tags"
+      ],
+      "matchPackageNames": [
+        "intel/libva"
+      ],
+      "versioning": "regex:^(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$"
+    },
+    {
+      "description": "Track SDL release-3.6.X tags when tag-pinned",
+      "matchDatasources": [
+        "github-tags"
+      ],
+      "matchPackageNames": [
+        "libsdl-org/SDL"
+      ],
+      "versioning": "regex:^release-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$",
+      "allowedVersions": "/^release-3\\.6\\./"
+    },
+    {
+      "description": "Track sdl2-compat release-2.X.Y tags when tag-pinned",
+      "matchDatasources": [
+        "github-tags"
+      ],
+      "matchPackageNames": [
+        "libsdl-org/sdl2-compat"
+      ],
+      "versioning": "regex:^release-(?<major>\\d+)\\.(?<minor>\\d+)\\.(?<patch>\\d+)$",
+      "allowedVersions": "/^release-2\\./"
+    }
+  ]
+}
