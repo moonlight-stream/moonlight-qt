@@ -1793,6 +1793,60 @@ Flickable {
                     }
                 }
 
+                Label {
+                    width: parent.width
+                    id: packetSizeTitle
+                    text: qsTr("Video packet size")
+                    font.pointSize: 12
+                    wrapMode: Text.Wrap
+                }
+
+                AutoResizingComboBox {
+                    // ignore setting the index at first, and actually set it when the component is loaded
+                    Component.onCompleted: {
+                        var saved_packetSize = StreamingPreferences.packetSize
+                        currentIndex = 0
+                        for (var i = 0; i < packetSizeListModel.count; i++) {
+                            if (saved_packetSize === packetSizeListModel.get(i).val) {
+                                currentIndex = i
+                                break
+                            }
+                        }
+                        recalculateWidth()
+                    }
+
+                    id: packetSizeComboBox
+                    textRole: "text"
+                    model: ListModel {
+                        id: packetSizeListModel
+                        ListElement {
+                            text: qsTr("Automatic (Recommended)")
+                            val: 0
+                        }
+                        ListElement {
+                            text: qsTr("1024 bytes")
+                            val: 1024
+                        }
+                        ListElement {
+                            text: qsTr("1200 bytes")
+                            val: 1200
+                        }
+                        ListElement {
+                            text: qsTr("1392 bytes")
+                            val: 1392
+                        }
+                    }
+                    // ::onActivated must be used, as it only listens for when the index is changed by a human
+                    onActivated: {
+                        StreamingPreferences.packetSize = packetSizeListModel.get(currentIndex).val
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 5000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Size of each video packet. Lower values (1200 or 1024 bytes) avoid bursty frame loss when streaming over a VPN or tunnel with a reduced MTU. Changing this takes effect the next time a stream starts.")
+                }
+
                 CheckBox {
                     id: showPerformanceOverlay
                     width: parent.width
