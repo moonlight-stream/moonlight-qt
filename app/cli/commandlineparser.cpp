@@ -415,6 +415,9 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
         }
     }
 
+    // Resolve --yuv444 and --no-yuv444 options before computing the default bitrate
+    preferences->enableYUV444 = parser.getToggleOptionValue("yuv444", preferences->enableYUV444);
+
     // Resolve --bitrate option
     if (parser.isSet("bitrate")) {
         preferences->bitrateKbps = parser.getIntOption("bitrate");
@@ -491,9 +494,6 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
 
     // Resolve --hdr and --no-hdr options
     preferences->enableHdr = parser.getToggleOptionValue("hdr", preferences->enableHdr);
-
-    // Resolve --yuv444 and --no-yuv444 options
-    preferences->enableYUV444 = parser.getToggleOptionValue("yuv444", preferences->enableYUV444);
     
     // Resolve --capture-system-keys option
     if (parser.isSet("capture-system-keys")) {
