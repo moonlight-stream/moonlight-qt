@@ -163,9 +163,10 @@ void Session::handleConnectionTerminated(int errorCode)
         m_UnexpectedTermination = true;
 
         // We'll assume large errors are hex values
-        bool hexError = qAbs(errorCode) > 1000;
+        bool hexError = errorCode < -1000 || errorCode > 1000;
         emit displayLaunchError(tr("Connection terminated") + "\n\n" +
-                                tr("Error code: %1").arg(errorCode, hexError ? 8 : 0, hexError ? 16 : 10, QChar('0')));
+                                tr("Error code: %1").arg(hexError ? QString::asprintf("%08x", (unsigned int)errorCode) :
+                                                                    QString::number(errorCode)));
         break;
     }
 }
