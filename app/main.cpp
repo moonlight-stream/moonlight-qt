@@ -17,7 +17,6 @@
 #include <QTextStream>
 #include <QThreadPool>
 #include <QRunnable>
-#include <QTime>
 #include <QDateTime>
 #include <QDir>
 #include <QSettings>
@@ -184,6 +183,19 @@ void liLogMessage(const char* format, ...)
     va_end(ap);
 }
 
+static QString getLogTimestamp()
+{
+    qint64 totalSeconds = s_LoggerTime.elapsed() / 1000;
+    qint64 hours = totalSeconds / 3600;
+    qint64 minutes = (totalSeconds % 3600) / 60;
+    qint64 seconds = totalSeconds % 60;
+
+    return QString::asprintf("%02lld:%02lld:%02lld",
+                             (long long)hours,
+                             (long long)minutes,
+                             (long long)seconds);
+}
+
 void sdlLogToDiskHandler(void*, int category, SDL_LogPriority priority, const char* message)
 {
     QString priorityTxt;
@@ -224,8 +236,7 @@ void sdlLogToDiskHandler(void*, int category, SDL_LogPriority priority, const ch
         break;
     }
 
-    QTime logTime = QTime::fromMSecsSinceStartOfDay(s_LoggerTime.elapsed());
-    QString txt = QString("%1 - SDL %2 (%3): %4\n").arg(logTime.toString(), priorityTxt, QString::number(category), QString(message));
+    QString txt = QString("%1 - SDL %2 (%3): %4\n").arg(getLogTimestamp(), priorityTxt, QString::number(category), QString(message));
 
     logToLoggerStream(txt);
 }
@@ -261,8 +272,7 @@ void qtLogToDiskHandler(QtMsgType type, const QMessageLogContext&, const QString
         break;
     }
 
-    QTime logTime = QTime::fromMSecsSinceStartOfDay(s_LoggerTime.elapsed());
-    QString txt = QString("%1 - Qt %2: %3\n").arg(logTime.toString(), typeTxt, msg);
+    QString txt = QString("%1 - Qt %2: %3\n").arg(getLogTimestamp(), typeTxt, msg);
 
     logToLoggerStream(txt);
 }
@@ -289,8 +299,7 @@ void ffmpegLogToDiskHandler(void* ptr, int level, const char* fmt, va_list vl)
     av_log_format_line(ptr, level, fmt, vl, lineBuffer, sizeof(lineBuffer), &printPrefix);
 
     if (shouldPrefixThisMessage) {
-        QTime logTime = QTime::fromMSecsSinceStartOfDay(s_LoggerTime.elapsed());
-        QString txt = QString("%1 - FFmpeg: %2").arg(logTime.toString(), QString(lineBuffer));
+        QString txt = QString("%1 - FFmpeg: %2").arg(getLogTimestamp(), QString(lineBuffer));
         logToLoggerStream(txt);
     }
     else {
