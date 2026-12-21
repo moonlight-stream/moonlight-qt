@@ -168,7 +168,8 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
       m_PollingRef(0),
       m_MdnsBrowser(nullptr),
       m_CompatFetcher(nullptr),
-      m_NeedsDelayedFlush(false)
+      m_NeedsDelayedFlush(false),
+      m_NextPairingAttemptId(0)
 {
     QSettings settings;
 
@@ -500,7 +501,7 @@ void ComputerManager::handleComputerStateChanged(QSharedPointer<NvComputer> comp
     saveHost(computer);
 }
 
-void ComputerManager::handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error)
+void ComputerManager::handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error, quint64 attemptId)
 {
     // Ignore stale queued signals for hosts that have already been deleted
     {
@@ -514,6 +515,12 @@ void ComputerManager::handlePairingCompleted(QSharedPointer<NvComputer> computer
         // Persist the newly pinned server certificate for this host
         saveHost(computer);
     }
+
+    // Ignore completions from superseded pairing attempts for this host
+    if (m_ActivePairingAttempts.value(computer->uuid) != attemptId) {
+        return;
+    }
+    m_ActivePairingAttempts.remove(computer->uuid);
 
     emit pairingCompleted(computer, error);
 }
@@ -567,6 +574,8 @@ void ComputerManager::deleteHost(QSharedPointer<NvComputer> computer)
         m_KnownHosts.remove(computer->uuid);
     }
 
+    m_ActivePairingAttempts.remove(computer->uuid);
+
     // Persist the new host list with this computer deleted
     saveHosts();
 
@@ -610,16 +619,17 @@ class PendingPairingTask : public QObject, public QRunnable
     Q_OBJECT
 
 public:
-    PendingPairingTask(ComputerManager* computerManager, QSharedPointer<NvComputer> computer, QString pin)
+    PendingPairingTask(ComputerManager* computerManager, QSharedPointer<NvComputer> computer, QString pin, quint64 attemptId)
         : m_Computer(computer),
-          m_Pin(pin)
+          m_Pin(pin),
+          m_AttemptId(attemptId)
     {
         connect(this, &PendingPairingTask::pairingCompleted,
                 computerManager, &ComputerManager::handlePairingCompleted);
     }
 
 signals:
-    void pairingCompleted(QSharedPointer<NvComputer> computer, QString error);
+    void pairingCompleted(QSharedPointer<NvComputer> computer, QString error, quint64 attemptId);
 
 private:
     void run()
@@ -631,39 +641,43 @@ private:
            switch (result)
            {
            case NvPairingManager::PairState::PIN_WRONG:
-               emit pairingCompleted(m_Computer, tr("The PIN from the PC didn't match. Please try again."));
+               emit pairingCompleted(m_Computer, tr("The PIN from the PC didn't match. Please try again."), m_AttemptId);
                break;
            case NvPairingManager::PairState::FAILED:
                if (m_Computer->currentGameId != 0) {
-                   emit pairingCompleted(m_Computer, tr("You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again."));
+                   emit pairingCompleted(m_Computer, tr("You cannot pair while a previous session is still running on the host PC. Quit any running games or reboot the host PC, then try pairing again."), m_AttemptId);
                }
                else {
-                   emit pairingCompleted(m_Computer, tr("Pairing failed. Please try again."));
+                   emit pairingCompleted(m_Computer, tr("Pairing failed. Please try again."), m_AttemptId);
                }
                break;
            case NvPairingManager::PairState::ALREADY_IN_PROGRESS:
-               emit pairingCompleted(m_Computer, tr("Another pairing attempt is already in progress."));
+               emit pairingCompleted(m_Computer, tr("Another pairing attempt is already in progress."), m_AttemptId);
                break;
            case NvPairingManager::PairState::PAIRED:
-               emit pairingCompleted(m_Computer, nullptr);
+               emit pairingCompleted(m_Computer, nullptr, m_AttemptId);
                break;
            }
         } catch (const GfeHttpResponseException& e) {
-            emit pairingCompleted(m_Computer, tr("GeForce Experience returned error: %1").arg(e.toQString()));
+            emit pairingCompleted(m_Computer, tr("GeForce Experience returned error: %1").arg(e.toQString()), m_AttemptId);
         } catch (const QtNetworkReplyException& e) {
-            emit pairingCompleted(m_Computer, e.toQString());
+            emit pairingCompleted(m_Computer, e.toQString(), m_AttemptId);
         }
     }
 
     QSharedPointer<NvComputer> m_Computer;
     QString m_Pin;
+    quint64 m_AttemptId;
 };
 
 void ComputerManager::pairHost(QSharedPointer<NvComputer> computer, QString pin)
 {
+    quint64 attemptId = ++m_NextPairingAttemptId;
+    m_ActivePairingAttempts[computer->uuid] = attemptId;
+
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for pairing to complete
-    PendingPairingTask* pairing = new PendingPairingTask(this, computer, pin);
+    PendingPairingTask* pairing = new PendingPairingTask(this, computer, pin, attemptId);
     QThreadPool::globalInstance()->start(pairing);
 }
 

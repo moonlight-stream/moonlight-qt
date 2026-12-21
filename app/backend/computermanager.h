@@ -261,7 +261,7 @@ private slots:
 
     void handleComputerStateChanged(QSharedPointer<NvComputer> computer);
 
-    void handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error);
+    void handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error, quint64 attemptId);
 
     void handleMdnsServiceResolved(MdnsPendingComputer* computer, QVector<QHostAddress>& addresses);
 
@@ -288,4 +288,6 @@ private:
     QMutex m_DelayedFlushMutex; // Lock ordering: Must never be acquired while holding NvComputer lock
     QWaitCondition m_DelayedFlushCondition;
     bool m_NeedsDelayedFlush;
+    quint64 m_NextPairingAttemptId;
+    QHash<QString, quint64> m_ActivePairingAttempts;
 };
