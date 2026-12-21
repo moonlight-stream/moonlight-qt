@@ -3,6 +3,7 @@
 #include "nvhttp.h"
 #include "nvaddress.h"
 
+#include <QAtomicInt>
 #include <QMetaType>
 #include <QReadWriteLock>
 #include <QSettings>
@@ -29,7 +30,18 @@ private:
 
     bool updateAppList(QVector<NvApp> newAppList);
 
+    void markDeleted()
+    {
+        m_Deleted.storeRelease(1);
+    }
+
 public:
+    bool
+    isDeleted() const
+    {
+        return m_Deleted.loadAcquire() != 0;
+    }
+
     NvComputer() = default;
 
     // Caller is responsible for synchronizing read access to the other host
@@ -117,6 +129,7 @@ public:
     mutable CopySafeReadWriteLock lock;
 
 private:
+    QAtomicInt m_Deleted;
     uint16_t externalPort;
 };
 

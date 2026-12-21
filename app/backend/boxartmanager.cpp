@@ -1,10 +1,14 @@
 #include "boxartmanager.h"
 #include "../path.h"
 
+#include <QDir>
 #include <QFile>
 #include <QImage>
+#include <QReadWriteLock>
 #include <QRunnable>
 #include <QSaveFile>
+
+static QReadWriteLock s_CacheLock;
 
 BoxArtManager::BoxArtManager(QObject *parent) :
     QObject(parent),
@@ -16,26 +20,16 @@ BoxArtManager::BoxArtManager(QObject *parent) :
     // and causing UI jank from constantly stalling to decode
     // new images.
     m_ThreadPool.setMaxThreadCount(4);
-    if (!m_BoxArtDir.exists()) {
-        m_BoxArtDir.mkpath(".");
+    QDir boxArtDir(m_BoxArtDir);
+    if (!boxArtDir.exists()) {
+        boxArtDir.mkpath(".");
     }
 }
 
 QString
-BoxArtManager::getFilePathForBoxArt(QSharedPointer<NvComputer> computer, int appId)
+BoxArtManager::getFilePathForBoxArt(QSharedPointer<NvComputer> computer, int appId) const
 {
-    QDir dir = m_BoxArtDir;
-
-    // Create the cache directory if it did not already exist
-    if (!dir.exists(computer->uuid)) {
-        dir.mkdir(computer->uuid);
-    }
-
-    // Change to this computer's box art cache folder
-    dir.cd(computer->uuid);
-
-    // Try to open the cached file
-    return dir.filePath(QString::number(appId) + ".png");
+    return QDir(QDir(m_BoxArtDir).filePath(computer->uuid)).filePath(QString::number(appId) + ".png");
 }
 
 class NetworkBoxArtLoadTask : public QObject, public QRunnable
@@ -59,7 +53,7 @@ private:
     void run()
     {
         QUrl image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App.id);
-        if (image.isEmpty()) {
+        if (image.isEmpty() && !m_Computer->isDeleted()) {
             // Give it another shot if it fails once
             image = m_Bam->loadBoxArtFromNetwork(m_Computer, m_App.id);
         }
@@ -73,10 +67,17 @@ private:
 
 QUrl BoxArtManager::loadBoxArt(QSharedPointer<NvComputer> computer, NvApp& app)
 {
-    // Try to open the cached file if it exists and contains data
-    QFile cacheFile(getFilePathForBoxArt(computer, app.id));
-    if (cacheFile.exists() && cacheFile.size() > 0) {
-        return QUrl::fromLocalFile(cacheFile.fileName());
+    {
+        QReadLocker lock(&s_CacheLock);
+        if (computer->isDeleted()) {
+            return QUrl("qrc:/res/no_app_image.png");
+        }
+
+        // Try to open the cached file if it exists and contains data
+        QFile cacheFile(getFilePathForBoxArt(computer, app.id));
+        if (cacheFile.exists() && cacheFile.size() > 0) {
+            return QUrl::fromLocalFile(cacheFile.fileName());
+        }
     }
 
     // If we get here, we need to fetch asynchronously.
@@ -95,6 +96,7 @@ QUrl BoxArtManager::loadBoxArt(QSharedPointer<NvComputer> computer, NvApp& app)
 
 void BoxArtManager::deleteBoxArt(QSharedPointer<NvComputer> computer)
 {
+    QWriteLocker lock(&s_CacheLock);
     QDir dir(Path::getBoxArtCacheDir());
 
     // Delete everything in this computer's box art directory
@@ -107,16 +109,19 @@ void BoxArtManager::handleBoxArtLoadComplete(QSharedPointer<NvComputer> computer
 {
     m_PendingFetches.remove(qMakePair(computer->uuid, app.id));
 
-    if (!image.isEmpty()) {
+    if (!image.isEmpty() && !computer->isDeleted()) {
         emit boxArtLoadComplete(computer, app, image);
     }
 }
 
 QUrl BoxArtManager::loadBoxArtFromNetwork(QSharedPointer<NvComputer> computer, int appId)
 {
+    if (computer->isDeleted()) {
+        return QUrl();
+    }
+
     NvHTTP http(computer.data());
 
-    QString cachePath = getFilePathForBoxArt(computer, appId);
     QImage image;
     try {
         image = http.getBoxArt(appId);
@@ -124,6 +129,17 @@ QUrl BoxArtManager::loadBoxArtFromNetwork(QSharedPointer<NvComputer> computer, i
 
     // Cache the box art on disk atomically if it loaded
     if (!image.isNull()) {
+        QReadLocker lock(&s_CacheLock);
+        if (computer->isDeleted()) {
+            return QUrl();
+        }
+
+        QDir boxArtDir(m_BoxArtDir);
+        if (!boxArtDir.mkpath(computer->uuid) && !QDir(boxArtDir.filePath(computer->uuid)).exists()) {
+            return QUrl();
+        }
+
+        QString cachePath = getFilePathForBoxArt(computer, appId);
         QSaveFile saveFile(cachePath);
         if (saveFile.open(QIODevice::WriteOnly) && image.save(&saveFile, "PNG") && saveFile.commit()) {
             return QUrl::fromLocalFile(cachePath);

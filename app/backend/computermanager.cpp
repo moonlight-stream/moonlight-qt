@@ -547,21 +547,16 @@ QVector<QSharedPointer<NvComputer>> ComputerManager::getComputers()
 class DeferredHostDeletionTask : public QRunnable
 {
 public:
-    DeferredHostDeletionTask(QSharedPointer<NvComputer> computer, ComputerPollingEntry* pollingEntry)
-        : m_Computer(computer),
-          m_PollingEntry(pollingEntry) {}
+    DeferredHostDeletionTask(ComputerPollingEntry* pollingEntry)
+        : m_PollingEntry(pollingEntry) {}
 
     void run()
     {
-        // Delete the polling entry first. This will stop all polling threads too.
+        // Wait for all polling threads to stop and clean up the polling entry.
         delete m_PollingEntry;
-
-        // Delete cached box art
-        BoxArtManager::deleteBoxArt(m_Computer);
     }
 
 private:
-    QSharedPointer<NvComputer> m_Computer;
     ComputerPollingEntry* m_PollingEntry;
 };
 
@@ -579,6 +574,7 @@ void ComputerManager::deleteHost(QSharedPointer<NvComputer> computer)
 
         pollingEntry = m_PollEntries.take(computer->uuid);
         m_KnownHosts.remove(computer->uuid);
+        computer->markDeleted();
     }
 
     // Interrupt polling synchronously so the polling thread stops immediately
@@ -589,12 +585,18 @@ void ComputerManager::deleteHost(QSharedPointer<NvComputer> computer)
 
     m_ActivePairingAttempts.remove(computer->uuid);
 
+    // Delete cached box art synchronously so a rapid re-add of the same host
+    // cannot race with deferred cache removal.
+    BoxArtManager::deleteBoxArt(computer);
+
     // Persist the new host list with this computer deleted
     saveHosts();
 
     // Punt to a worker thread to avoid stalling the
     // UI while waiting for the polling thread to die
-    QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(computer, pollingEntry));
+    if (pollingEntry != nullptr) {
+        QThreadPool::globalInstance()->start(new DeferredHostDeletionTask(pollingEntry));
+    }
 }
 
 void ComputerManager::renameHost(QSharedPointer<NvComputer> computer, QString name)

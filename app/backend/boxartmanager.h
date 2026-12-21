@@ -1,9 +1,9 @@
 #pragma once
 
 #include "computermanager.h"
-#include <QDir>
 #include <QPair>
 #include <QSet>
+#include <QString>
 #include <QThreadPool>
 #include <QUrl>
 
@@ -38,9 +38,9 @@ private:
     loadBoxArtFromNetwork(QSharedPointer<NvComputer> computer, int appId);
 
     QString
-    getFilePathForBoxArt(QSharedPointer<NvComputer> computer, int appId);
+    getFilePathForBoxArt(QSharedPointer<NvComputer> computer, int appId) const;
 
-    QDir m_BoxArtDir;
+    QString m_BoxArtDir;
     QThreadPool m_ThreadPool;
     QSet<QPair<QString, int>> m_PendingFetches;
 };
