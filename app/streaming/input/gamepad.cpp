@@ -202,8 +202,10 @@ void SdlInputHandler::handleMouseEmulationTick(int slot)
     deltaY = qPow(rawY / 32766.0f * MOUSE_EMULATION_MOTION_MULTIPLIER, 3);
 
     // Enforce deadzones
-    deltaX = qAbs(deltaX) > MOUSE_EMULATION_DEADZONE ? deltaX - MOUSE_EMULATION_DEADZONE : 0;
-    deltaY = qAbs(deltaY) > MOUSE_EMULATION_DEADZONE ? deltaY - MOUSE_EMULATION_DEADZONE : 0;
+    deltaX = deltaX > MOUSE_EMULATION_DEADZONE ? deltaX - MOUSE_EMULATION_DEADZONE :
+             deltaX < -MOUSE_EMULATION_DEADZONE ? deltaX + MOUSE_EMULATION_DEADZONE : 0;
+    deltaY = deltaY > MOUSE_EMULATION_DEADZONE ? deltaY - MOUSE_EMULATION_DEADZONE :
+             deltaY < -MOUSE_EMULATION_DEADZONE ? deltaY + MOUSE_EMULATION_DEADZONE : 0;
 
     if (deltaX != 0 || deltaY != 0) {
         LiSendMouseMoveEvent((short)deltaX, (short)deltaY);
