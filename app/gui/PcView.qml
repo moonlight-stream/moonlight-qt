@@ -47,7 +47,7 @@ CenteredGridView {
     function pairingComplete(error)
     {
         // Ignore stale pairing completions if the dialog was already cancelled
-        if (!pairDialog.opened) {
+        if (!pairDialog.pairingInProgress) {
             return
         }
 
@@ -304,9 +304,16 @@ CenteredGridView {
 
         // don't allow edits to the rest of the window while open
         property string pin : "0000"
+        property bool pairingInProgress : false
         text:qsTr("Please enter %1 on your host PC. This dialog will close when pairing is completed.").arg(pin)+"\n\n"+
              qsTr("If your host PC is running Sunshine, navigate to the Sunshine web UI to enter the PIN.")
         standardButtons: Dialog.Cancel
+        onAboutToShow: {
+            pairingInProgress = true
+        }
+        onAboutToHide: {
+            pairingInProgress = false
+        }
         onRejected: {
             // FIXME: We should interrupt pairing here
         }
