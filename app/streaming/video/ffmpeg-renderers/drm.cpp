@@ -1466,7 +1466,22 @@ void DrmRenderer::blitOverlayToCompositionSurface(Overlay::OverlayType type, SDL
 {
     SDL_assert(m_OverlayCompositionSurface);
 
+    SDL_Rect surfaceRect = { 0, 0, m_OverlayCompositionSurface->w, m_OverlayCompositionSurface->h };
+
     if (newSurface && overlayRect) {
+        SDL_Rect clippedOverlayRect;
+        if (!SDL_IntersectRect(overlayRect, &surfaceRect, &clippedOverlayRect)) {
+            // The new overlay falls completely outside the composition surface,
+            // so just clear any previously drawn pixels for this overlay.
+            blitOverlayToCompositionSurface(type, nullptr, nullptr);
+            memset(overlayRect, 0, sizeof(*overlayRect));
+            return;
+        }
+
+        int srcOffsetX = clippedOverlayRect.x - overlayRect->x;
+        int srcOffsetY = clippedOverlayRect.y - overlayRect->y;
+        *overlayRect = clippedOverlayRect;
+
         // Disable blending of the source surface when blitting
         SDL_SetSurfaceBlendMode(newSurface, SDL_BLENDMODE_NONE);
 
@@ -1476,14 +1491,17 @@ void DrmRenderer::blitOverlayToCompositionSurface(Overlay::OverlayType type, SDL
                              newSurface->format->format, newSurface->pixels, newSurface->pitch,
                              newSurface->format->format, newSurface->pixels, newSurface->pitch);
 
-        // Compute the union of the current and previous overlay rects. Our draw operation
-        // will need to cover this entire area to ensure the old dirty area is covered.
+        // Compute the union of the current and previous overlay rects, clamped to the surface.
+        // Our draw operation will need to cover this entire area to ensure the old dirty area is covered.
         SDL_Rect overlayUnionRect;
         SDL_UnionRect(overlayRect, &m_OverlayRects[type], &overlayUnionRect);
+        SDL_IntersectRect(&overlayUnionRect, &surfaceRect, &overlayUnionRect);
 
         // If the new overlay completely covers the old overlay, blit it all at once
         if (SDL_RectEquals(&overlayUnionRect, overlayRect)) {
-            SDL_BlitSurface(newSurface, nullptr, m_OverlayCompositionSurface, overlayRect);
+            SDL_Rect srcRect = { srcOffsetX, srcOffsetY, overlayRect->w, overlayRect->h };
+            SDL_Rect dstRect = *overlayRect;
+            SDL_BlitSurface(newSurface, &srcRect, m_OverlayCompositionSurface, &dstRect);
         }
         else {
             SDL_assert(newSurface->format->format == m_OverlayCompositionSurface->format->format);
@@ -1503,7 +1521,9 @@ void DrmRenderer::blitOverlayToCompositionSurface(Overlay::OverlayType type, SDL
                            overlayUnionRect.w * bpp);
                 }
                 else {
-                    auto srcPixelRow = (uint8_t*)newSurface->pixels + ((y - overlayRect->y) * newSurface->pitch);
+                    auto srcPixelRow = (uint8_t*)newSurface->pixels +
+                                       ((srcOffsetY + (y - overlayRect->y)) * newSurface->pitch) +
+                                       (srcOffsetX * bpp);
 
                     // Clear columns prior to the intersection
                     SDL_assert(overlayRect->x >= overlayUnionRect.x);
@@ -1531,11 +1551,14 @@ void DrmRenderer::blitOverlayToCompositionSurface(Overlay::OverlayType type, SDL
         m_PropSetter.damagePlane(m_OverlayPlanes[0], overlayUnionRect);
     }
     else {
-        // Clear the pixels where this overlay was drawn before
-        SDL_FillRect(m_OverlayCompositionSurface, &m_OverlayRects[type], 0);
+        SDL_Rect clearRect;
+        if (SDL_IntersectRect(&m_OverlayRects[type], &surfaceRect, &clearRect)) {
+            // Clear the pixels where this overlay was drawn before
+            SDL_FillRect(m_OverlayCompositionSurface, &clearRect, 0);
 
-        // Dirty the modified portion of the plane
-        m_PropSetter.damagePlane(m_OverlayPlanes[0], m_OverlayRects[type]);
+            // Dirty the modified portion of the plane
+            m_PropSetter.damagePlane(m_OverlayPlanes[0], clearRect);
+        }
     }
 }
 
