@@ -276,11 +276,14 @@ void DelayedFlushThread::run() {
 
             // Update the last serialized hosts map under the delayed flush mutex
             m_ComputerManager->m_LastSerializedHosts.clear();
-            for (const QSharedPointer<NvComputer>& computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
-                // Copy the current state of the NvComputer to allow us to check later if we need
-                // to serialize it again when attribute updates occur.
-                QReadLocker computerLock(&computer->lock);
-                m_ComputerManager->m_LastSerializedHosts[computer->uuid] = *computer;
+            {
+                QReadLocker lock(&m_ComputerManager->m_Lock);
+                for (const QSharedPointer<NvComputer>& computer : std::as_const(m_ComputerManager->m_KnownHosts)) {
+                    // Copy the current state of the NvComputer to allow us to check later if we need
+                    // to serialize it again when attribute updates occur.
+                    QReadLocker computerLock(&computer->lock);
+                    m_ComputerManager->m_LastSerializedHosts[computer->uuid] = *computer;
+                }
             }
         }
 
