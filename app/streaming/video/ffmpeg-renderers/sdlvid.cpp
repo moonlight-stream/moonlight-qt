@@ -526,14 +526,15 @@ ReadbackRetry:
                 }
             }
 
+            int chromaHeight = AV_CEIL_RSHIFT(frame->height, 1);
             if (frame->linesize[1] == texturePitch) {
                 memcpy(pixels + (texturePitch * frame->height),
                        frame->data[1],
-                       frame->linesize[1] * frame->height / 2);
+                       frame->linesize[1] * chromaHeight);
             }
             else {
                 int pitch = SDL_min(frame->linesize[1], texturePitch);
-                for (int i = 0; i < frame->height / 2; i++) {
+                for (int i = 0; i < chromaHeight; i++) {
                     memcpy(pixels + (texturePitch * (frame->height + i)),
                            frame->data[1] + (frame->linesize[1] * i),
                            pitch);
