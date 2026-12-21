@@ -33,9 +33,9 @@ Item {
     }
 
     StackView.onActivated: {
-        if (!launcher.isExecuted()) {
-            toolBar.visible = false
+        toolBar.visible = false
 
+        if (!launcher.isExecuted()) {
             launcher.searchingComputer.connect(onSearchingComputer)
             launcher.searchingApp.connect(onSearchingApp)
             launcher.sessionCreated.connect(onSessionCreated)
