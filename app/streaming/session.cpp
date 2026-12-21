@@ -1867,6 +1867,10 @@ void Session::interrupt()
 
 void Session::dispatchDeferredCleanup()
 {
+    // Interrupt the connection immediately so moonlight-common-c does not
+    // spawn new termination callbacks before LiStopConnection() runs.
+    LiInterruptConnection();
+
     // Destroy the input handler now. This must be destroyed
     // before allowing the UI to continue execution or it could
     // interfere with SdlGamepadKeyNavigation.
