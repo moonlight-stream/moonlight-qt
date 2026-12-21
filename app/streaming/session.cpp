@@ -672,6 +672,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "SDL_InitSubSystem(SDL_INIT_VIDEO) failed: %s",
                      SDL_GetError());
+        QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
+        deleteLater();
         return false;
     }
 
@@ -695,6 +697,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
                      "Failed to create window for hardware decode test: %s",
                      SDL_GetError());
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
+        deleteLater();
         return false;
     }
 
@@ -982,6 +986,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
 
     if (!ret) {
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
+        deleteLater();
         return false;
     }
 
