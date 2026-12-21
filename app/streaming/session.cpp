@@ -1305,13 +1305,22 @@ private:
                 !m_Session->m_UnexpectedTermination &&
                 m_Session->m_Preferences->quitAppAfter;
 
-        // Run the port test for unexpected terminations that have associated ports
-        // before notifying the UI so sessionFinished() receives the result.
-        if (m_Session->m_TerminationErrorCode != 0) {
-            unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(m_Session->m_TerminationErrorCode);
-            if (portFlags != 0) {
-                m_Session->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
-            }
+        // The video decoder must already be destroyed, since it could
+        // try to interact with APIs that can only be called between
+        // LiStartConnection() and LiStopConnection().
+        SDL_assert(m_Session->m_VideoDecoder == nullptr);
+
+        unsigned int portFlags = m_Session->m_TerminationErrorCode != 0 ?
+                    LiGetPortFlagsFromTerminationErrorCode(m_Session->m_TerminationErrorCode) : 0;
+        if (portFlags != 0) {
+            // Finish cleanup of the connection state before running the port test
+            // so audio playback and background stream threads do not continue while
+            // connectivity checks wait for network timeouts.
+            LiStopConnection();
+
+            // Run the port test for unexpected terminations that have associated ports
+            // before notifying the UI so sessionFinished() receives the result.
+            m_Session->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
         }
 
         // Notify the UI
@@ -1322,13 +1331,10 @@ private:
             emit m_Session->sessionFinished(m_Session->m_PortTestResults);
         }
 
-        // The video decoder must already be destroyed, since it could
-        // try to interact with APIs that can only be called between
-        // LiStartConnection() and LiStopConnection().
-        SDL_assert(m_Session->m_VideoDecoder == nullptr);
-
-        // Finish cleanup of the connection state
-        LiStopConnection();
+        // Finish cleanup of the connection state if we didn't already do so above
+        if (portFlags == 0) {
+            LiStopConnection();
+        }
 
         // Perform a best-effort app quit
         if (shouldQuit) {
