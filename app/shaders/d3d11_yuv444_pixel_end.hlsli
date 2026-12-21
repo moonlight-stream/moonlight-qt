@@ -1,6 +1,7 @@
 min16float4 main(ShaderInput input) : SV_TARGET
 {
-    min16float3 yuv = swizzle(videoTex.Sample(theSampler, input.tex));
+    // Clamp texcoords to the last valid texel center to avoid sampling alignment padding
+    min16float3 yuv = swizzle(videoTex.Sample(theSampler, min(input.tex, lumaTexMax)));
 
     // Subtract the YUV offset for limited vs full range
     yuv -= offsets;
