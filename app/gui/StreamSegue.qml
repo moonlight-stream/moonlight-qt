@@ -93,20 +93,22 @@ Item {
         }
     }
 
-    function sessionReadyForDeletion()
-    {
-        // Garbage collect the Session object since it's pretty heavyweight
-        // and keeps other libraries (like SDL_TTF) around until it is deleted.
-        session = null
-        gc()
-    }
-
     StackView.onDeactivating: {
         // Show the toolbar again when popped off the stack
         toolBar.visible = true
 
         // Re-enable GUI gamepad usage now
         SdlGamepadKeyNavigation.enable()
+
+        // Disconnect signals from the Session object
+        if (session) {
+            session.stageStarting.disconnect(stageStarting)
+            session.stageFailed.disconnect(stageFailed)
+            session.connectionStarted.disconnect(connectionStarted)
+            session.displayLaunchError.disconnect(displayLaunchError)
+            session.quitStarting.disconnect(quitStarting)
+            session.sessionFinished.disconnect(sessionFinished)
+        }
     }
 
     StackView.onActivated: {
@@ -120,7 +122,6 @@ Item {
         session.displayLaunchError.connect(displayLaunchError)
         session.quitStarting.connect(quitStarting)
         session.sessionFinished.connect(sessionFinished)
-        session.readyForDeletion.connect(sessionReadyForDeletion)
 
         // Ensure the SystemProperties async thread is finished,
         // since it may currently be using the SDL video subsystem
@@ -162,7 +163,6 @@ Item {
             // Initialize the session and probe for host/client capabilities
             if (!session.initialize(window)) {
                 sessionFinished(0);
-                sessionReadyForDeletion();
                 return;
             }
 

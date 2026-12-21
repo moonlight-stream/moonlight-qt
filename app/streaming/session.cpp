@@ -1298,9 +1298,6 @@ private:
         Session::s_ActiveSession = nullptr;
         Session::s_ActiveSessionSemaphore.release();
 
-        // Notify that the session is ready to be cleaned up
-        emit m_Session->readyForDeletion();
-
         // Schedule deletion on the session's owning thread now that cleanup is done
         m_Session->deleteLater();
     }
