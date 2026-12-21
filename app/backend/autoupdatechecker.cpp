@@ -136,8 +136,8 @@ void AutoUpdateChecker::handleUpdateCheckRequestFinished(QNetworkReply* reply)
                         QString requiredVersion = updateObj["kernel_version_at_least"].toString();
                         QString actualVersion = QSysInfo::kernelVersion();
 
-                        if (QVersionNumber::compare(QVersionNumber::fromString(actualVersion),
-                                                    QVersionNumber::fromString(requiredVersion)) < 0) {
+                        if (QVersionNumber::compare(QVersionNumber::fromString(actualVersion).normalized(),
+                                                    QVersionNumber::fromString(requiredVersion).normalized()) < 0) {
                             qDebug() << "Skipping manifest entry due to kernel version (" << actualVersion << "<" << requiredVersion << ")";
                             continue;
                         }
@@ -148,9 +148,10 @@ void AutoUpdateChecker::handleUpdateCheckRequestFinished(QNetworkReply* reply)
                     QString latestVersion = updateObj["version"].toString();
                     qDebug() << "Latest version of Moonlight for this platform is:" << latestVersion;
 
-                    int res = QVersionNumber::compare(m_CurrentVersion, QVersionNumber::fromString(latestVersion));
+                    int res = QVersionNumber::compare(m_CurrentVersion.normalized(),
+                                                      QVersionNumber::fromString(latestVersion).normalized());
                     if (res < 0) {
-                        // m_CurrentVersionQuad < latestVersionQuad
+                        // m_CurrentVersion < latestVersion
                         qDebug() << "Update available";
                         emit onUpdateAvailable(updateObj["version"].toString(),
                                                updateObj["browser_url"].toString());
