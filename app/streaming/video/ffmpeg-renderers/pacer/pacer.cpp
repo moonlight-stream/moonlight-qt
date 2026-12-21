@@ -55,16 +55,20 @@ Pacer::~Pacer()
         SDL_WaitThread(m_VsyncThread, nullptr);
     }
 
-    // Stop V-sync callbacks
-    delete m_VsyncSource;
-    m_VsyncSource = nullptr;
-
     // Stop the render thread
+    //
+    // NB: This must happen before destroying the V-sync source, because
+    // the render thread calls into it around each rendered frame.
     if (m_RenderThread != nullptr) {
         m_RenderQueueNotEmpty.wakeAll();
         SDL_WaitThread(m_RenderThread, nullptr);
     }
-    else {
+
+    // Stop V-sync callbacks
+    delete m_VsyncSource;
+    m_VsyncSource = nullptr;
+
+    if (m_RenderThread == nullptr) {
         // Stop any further overlay callbacks
         Session::get()->getOverlayManager().setOverlayRenderer(nullptr);
 
@@ -358,7 +362,13 @@ void Pacer::renderFrame(AVFrame* frame)
 
     // Render it
     m_VsyncRenderer->acquireRenderLock();
+    if (m_VsyncSource != nullptr) {
+        m_VsyncSource->beginRender();
+    }
     m_VsyncRenderer->renderFrame(frame);
+    if (m_VsyncSource != nullptr) {
+        m_VsyncSource->endRender();
+    }
     m_VsyncRenderer->releaseRenderLock();
     uint64_t afterRender = LiGetMicroseconds();
 
