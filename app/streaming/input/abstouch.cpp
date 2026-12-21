@@ -19,13 +19,45 @@
 // How far the finger can move before it can override the double tap deadzone
 #define DOUBLE_TAP_DEAD_ZONE_DELTA 0.025f
 
-Uint32 SdlInputHandler::longPressTimerCallback(Uint32, void*)
+static void sendAbsoluteTouchPosition(SDL_Window* window, int streamWidth, int streamHeight, SDL_TouchFingerEvent* event)
 {
+    SDL_Rect src, dst;
+    int windowWidth, windowHeight;
+
+    SDL_GetWindowSize(window, &windowWidth, &windowHeight);
+
+    src.x = src.y = 0;
+    src.w = streamWidth;
+    src.h = streamHeight;
+
+    dst.x = dst.y = 0;
+    dst.w = windowWidth;
+    dst.h = windowHeight;
+
+    // Use the stream and window sizes to determine the video region
+    StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
+
+    // Scale window-relative events to be video-relative and clamp to video region
+    short x = qMin(qMax((int)(event->x * windowWidth), dst.x), dst.x + dst.w);
+    short y = qMin(qMax((int)(event->y * windowHeight), dst.y), dst.y + dst.h);
+
+    // Update the cursor position relative to the video region
+    LiSendMousePositionEvent(x - dst.x, y - dst.y, dst.w, dst.h);
+}
+
+void SdlInputHandler::handleLongPressTimerExpired()
+{
+    SDL_assert(m_AbsTouch.active && m_AbsTouch.pressedButton == BUTTON_LEFT);
+
+    if (isTouchFingerLost(m_AbsTouch.touchId, m_AbsTouch.fingerId)) {
+        resetTouchState();
+        return;
+    }
+
     // Raise the left click and start a right click
     LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
     LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_RIGHT);
-
-    return 0;
+    m_AbsTouch.pressedButton = BUTTON_RIGHT;
 }
 
 void SdlInputHandler::disableTouchFeedback()
@@ -156,73 +188,79 @@ void SdlInputHandler::emulateAbsoluteFingerEvent(SDL_TouchFingerEvent* event)
     // leave the client area during a drag motion.
     // dx and dy are deltas from the last touch event, not the first touch down.
 
-    // Ignore touch down events with more than one finger
-    if (event->type == SDL_FINGERDOWN && SDL_GetNumTouchFingers(event->touchId) > 1) {
-        return;
-    }
+    switch (event->type) {
+    case SDL_FINGERDOWN:
+        // Recover if the previous finger vanished from SDL without delivering SDL_FINGERUP
+        // (e.g. OS gesture cancellation, device reset, or reused finger ID).
+        if (m_AbsTouch.active &&
+                ((m_AbsTouch.touchId == event->touchId && m_AbsTouch.fingerId == event->fingerId) ||
+                 isTouchFingerLost(m_AbsTouch.touchId, m_AbsTouch.fingerId))) {
+            resetTouchState();
+        }
 
-    // Ignore touch move and touch up events from the non-primary finger
-    if (event->type != SDL_FINGERDOWN && event->fingerId != m_LastTouchDownEvent.fingerId) {
-        return;
-    }
+        // Ignore touch down events if a primary finger is already active
+        if (m_AbsTouch.active) {
+            return;
+        }
 
-    SDL_Rect src, dst;
-    int windowWidth, windowHeight;
+        // Don't reposition for finger down events within the deadzone. This makes double-clicking easier.
+        if (!m_AbsTouch.hasLastUp ||
+                event->timestamp - m_AbsTouch.lastUpTime > DOUBLE_TAP_DEAD_ZONE_DELAY ||
+                qSqrt(qPow(event->x - m_AbsTouch.lastUpX, 2) + qPow(event->y - m_AbsTouch.lastUpY, 2)) > DOUBLE_TAP_DEAD_ZONE_DELTA) {
+            sendAbsoluteTouchPosition(m_Window, m_StreamWidth, m_StreamHeight, event);
+        }
 
-    SDL_GetWindowSize(m_Window, &windowWidth, &windowHeight);
-
-    src.x = src.y = 0;
-    src.w = m_StreamWidth;
-    src.h = m_StreamHeight;
-
-    dst.x = dst.y = 0;
-    dst.w = windowWidth;
-    dst.h = windowHeight;
-
-    // Use the stream and window sizes to determine the video region
-    StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
-
-    if (qSqrt(qPow(event->x - m_LastTouchDownEvent.x, 2) + qPow(event->y - m_LastTouchDownEvent.y, 2)) > LONG_PRESS_ACTIVATION_DELTA) {
-        // Moved too far since touch down. Cancel the long press timer.
-        SDL_RemoveTimer(m_LongPressTimer);
-        m_LongPressTimer = 0;
-    }
-
-    // Don't reposition for finger down events within the deadzone. This makes double-clicking easier.
-    if (event->type != SDL_FINGERDOWN ||
-            event->timestamp - m_LastTouchUpEvent.timestamp > DOUBLE_TAP_DEAD_ZONE_DELAY ||
-            qSqrt(qPow(event->x - m_LastTouchUpEvent.x, 2) + qPow(event->y - m_LastTouchUpEvent.y, 2)) > DOUBLE_TAP_DEAD_ZONE_DELTA) {
-        // Scale window-relative events to be video-relative and clamp to video region
-        short x = qMin(qMax((int)(event->x * windowWidth), dst.x), dst.x + dst.w);
-        short y = qMin(qMax((int)(event->y * windowHeight), dst.y), dst.y + dst.h);
-
-        // Update the cursor position relative to the video region
-        LiSendMousePositionEvent(x - dst.x, y - dst.y, dst.w, dst.h);
-    }
-
-    if (event->type == SDL_FINGERDOWN) {
-        m_LastTouchDownEvent = *event;
+        m_AbsTouch.active = true;
+        m_AbsTouch.touchId = event->touchId;
+        m_AbsTouch.fingerId = event->fingerId;
+        m_AbsTouch.downX = event->x;
+        m_AbsTouch.downY = event->y;
+        m_AbsTouch.pressedButton = BUTTON_LEFT;
 
         // Start/restart the long press timer
-        SDL_RemoveTimer(m_LongPressTimer);
-        m_LongPressTimer = SDL_AddTimer(LONG_PRESS_ACTIVATION_DELAY,
-                                        longPressTimerCallback,
-                                        nullptr);
+        startTouchTimer(m_AbsTouch.longPressTimer, LONG_PRESS_ACTIVATION_DELAY);
 
         // Left button down on finger down
         LiSendMouseButtonEvent(BUTTON_ACTION_PRESS, BUTTON_LEFT);
-    }
-    else if (event->type == SDL_FINGERUP) {
-        m_LastTouchUpEvent = *event;
+        break;
+
+    case SDL_FINGERMOTION:
+        if (!m_AbsTouch.active ||
+                event->touchId != m_AbsTouch.touchId ||
+                event->fingerId != m_AbsTouch.fingerId) {
+            return;
+        }
+
+        if (qSqrt(qPow(event->x - m_AbsTouch.downX, 2) + qPow(event->y - m_AbsTouch.downY, 2)) > LONG_PRESS_ACTIVATION_DELTA) {
+            // Moved too far since touch down. Cancel the long press timer.
+            cancelTouchTimer(m_AbsTouch.longPressTimer);
+        }
+
+        sendAbsoluteTouchPosition(m_Window, m_StreamWidth, m_StreamHeight, event);
+        break;
+
+    case SDL_FINGERUP:
+        if (!m_AbsTouch.active ||
+                event->touchId != m_AbsTouch.touchId ||
+                event->fingerId != m_AbsTouch.fingerId) {
+            return;
+        }
+
+        sendAbsoluteTouchPosition(m_Window, m_StreamWidth, m_StreamHeight, event);
+
+        m_AbsTouch.hasLastUp = true;
+        m_AbsTouch.lastUpTime = event->timestamp;
+        m_AbsTouch.lastUpX = event->x;
+        m_AbsTouch.lastUpY = event->y;
+        m_AbsTouch.active = false;
 
         // Cancel the long press timer
-        SDL_RemoveTimer(m_LongPressTimer);
-        m_LongPressTimer = 0;
+        cancelTouchTimer(m_AbsTouch.longPressTimer);
 
-        // Left button up on finger up
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_LEFT);
-
-        // Raise right button too in case we triggered a long press gesture
-        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, BUTTON_RIGHT);
+        // Release whichever button is currently held
+        SDL_assert(m_AbsTouch.pressedButton != 0);
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, m_AbsTouch.pressedButton);
+        m_AbsTouch.pressedButton = 0;
+        break;
     }
 }

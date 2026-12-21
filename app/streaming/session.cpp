@@ -83,6 +83,8 @@ static void drainPendingSessionEvents()
 
     SDL_FlushEvent(SDL_QUIT);
     SDL_FlushEvent(SDL_RENDER_DEVICE_RESET);
+    // SDL_FINGERUP lies between SDL_FINGERDOWN and SDL_FINGERMOTION in SDL_EventType
+    SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
 }
 
 void Session::clStageStarting(int stage)
@@ -2178,6 +2180,9 @@ void Session::exec()
                 break;
             case SDL_CODE_MOUSE_EMULATION_TICK:
                 m_InputHandler->handleMouseEmulationTick((int)(uintptr_t)event.user.data1);
+                break;
+            case SDL_CODE_TOUCH_TIMER:
+                m_InputHandler->handleTouchTimerExpired((uintptr_t)event.user.data1);
                 break;
             default:
                 SDL_assert(false);

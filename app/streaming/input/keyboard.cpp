@@ -59,6 +59,7 @@ void SdlInputHandler::performSpecialKeyCombo(KeyCombo combo)
         // Force raise all keys just be safe across this full-screen/windowed
         // transition just in case key events get lost.
         raiseAllKeys();
+        resetTouchState();
         break;
 
     case KeyComboToggleStatsOverlay:

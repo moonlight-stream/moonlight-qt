@@ -91,6 +91,8 @@ void SdlInputHandler::releaseAllEmulatedMouseButtons()
             releaseEmulatedMouseButtons(&m_GamepadState[i]);
         }
     }
+
+    resetTouchState();
 }
 
 static int getGamepadButtons(GamepadState* state)
