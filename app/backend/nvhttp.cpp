@@ -284,24 +284,46 @@ NvHTTP::getDisplayModeList(QString serverInfo)
     QXmlStreamReader xmlReader(serverInfo);
     QVector<NvDisplayMode> modes;
 
-    while (!xmlReader.atEnd()) {
+    if (xmlReader.readNextStartElement() && XML_NAME_EQUALS(xmlReader.name(), "root")) {
         while (xmlReader.readNextStartElement()) {
-            auto name = xmlReader.name();
-            if (XML_NAME_EQUALS(name, "DisplayMode")) {
-                modes.append(NvDisplayMode());
+            if (XML_NAME_EQUALS(xmlReader.name(), "SupportedDisplayMode")) {
+                while (xmlReader.readNextStartElement()) {
+                    if (XML_NAME_EQUALS(xmlReader.name(), "DisplayMode")) {
+                        NvDisplayMode mode = {};
+                        while (xmlReader.readNextStartElement()) {
+                            auto name = xmlReader.name();
+                            if (XML_NAME_EQUALS(name, "Width")) {
+                                mode.width = xmlReader.readElementText().toInt();
+                            }
+                            else if (XML_NAME_EQUALS(name, "Height")) {
+                                mode.height = xmlReader.readElementText().toInt();
+                            }
+                            else if (XML_NAME_EQUALS(name, "RefreshRate")) {
+                                mode.refreshRate = xmlReader.readElementText().toInt();
+                            }
+                            else {
+                                xmlReader.skipCurrentElement();
+                            }
+                        }
+                        if (xmlReader.hasError()) {
+                            break;
+                        }
+                        modes.append(mode);
+                    }
+                    else {
+                        xmlReader.skipCurrentElement();
+                    }
+                }
             }
-            else if (!modes.isEmpty()) {
-                if (XML_NAME_EQUALS(name, "Width")) {
-                    modes.last().width = xmlReader.readElementText().toInt();
-                }
-                else if (XML_NAME_EQUALS(name, "Height")) {
-                    modes.last().height = xmlReader.readElementText().toInt();
-                }
-                else if (XML_NAME_EQUALS(name, "RefreshRate")) {
-                    modes.last().refreshRate = xmlReader.readElementText().toInt();
-                }
+            else {
+                xmlReader.skipCurrentElement();
             }
         }
+    }
+
+    if (xmlReader.hasError()) {
+        qWarning() << "Invalid serverinfo XML:" << xmlReader.errorString();
+        modes.clear();
     }
 
     return modes;
@@ -319,45 +341,58 @@ NvHTTP::getAppList()
 
     QXmlStreamReader xmlReader(appxml);
     QVector<NvApp> apps;
-    while (!xmlReader.atEnd()) {
+    if (xmlReader.readNextStartElement() && XML_NAME_EQUALS(xmlReader.name(), "root")) {
         while (xmlReader.readNextStartElement()) {
-            auto name = xmlReader.name();
-            if (XML_NAME_EQUALS(name, "App")) {
-                // We must have a valid app before advancing to the next one
-                if (!apps.isEmpty() && !apps.last().isInitialized()) {
-                    qWarning() << "Invalid applist XML";
+            if (XML_NAME_EQUALS(xmlReader.name(), "App")) {
+                NvApp app;
+                while (xmlReader.readNextStartElement()) {
+                    auto name = xmlReader.name();
+                    if (XML_NAME_EQUALS(name, "AppTitle")) {
+                        // If an app has no name, Sunshine may send us <AppTitle/>,
+                        // which readElementText() returns as a null QString.
+                        // We want to treat this as an empty QString instead, so we
+                        // will explicitly convert it. An empty string will satisfy
+                        // NvApp's isInitialized() check.
+                        QString title = xmlReader.readElementText();
+                        if (title.isNull()) {
+                            title = "";
+                        }
+                        app.name = title;
+                    }
+                    else if (XML_NAME_EQUALS(name, "ID")) {
+                        app.id = xmlReader.readElementText().toInt();
+                    }
+                    else if (XML_NAME_EQUALS(name, "IsHdrSupported")) {
+                        app.hdrSupported = xmlReader.readElementText() == "1";
+                    }
+                    else if (XML_NAME_EQUALS(name, "IsAppCollectorGame")) {
+                        app.isAppCollectorGame = xmlReader.readElementText() == "1";
+                    }
+                    else {
+                        xmlReader.skipCurrentElement();
+                    }
+                }
+
+                if (xmlReader.hasError()) {
+                    break;
+                }
+
+                // We must have a valid app before appending it
+                if (!app.isInitialized()) {
+                    qWarning() << "Invalid applist XML: incomplete app entry";
                     throw std::runtime_error("Invalid applist XML");
                 }
-                apps.append(NvApp());
+
+                apps.append(app);
             }
-            else if (!apps.isEmpty()) {
-                if (XML_NAME_EQUALS(name, "AppTitle")) {
-                    // If an app has no name, Sunshine may send us <AppTitle/>,
-                    // which readElementText() returns as a null QString.
-                    // We want to treat this as an empty QString instead, so we
-                    // will explicitly convert it. An empty string will satisfy
-                    // NvApp's isInitialized() check.
-                    QString name = xmlReader.readElementText();
-                    if (name.isNull()) {
-                        name = "";
-                    }
-                    apps.last().name = name;
-                }
-                else if (XML_NAME_EQUALS(name, "ID")) {
-                    apps.last().id = xmlReader.readElementText().toInt();
-                }
-                else if (XML_NAME_EQUALS(name, "IsHdrSupported")) {
-                    apps.last().hdrSupported = xmlReader.readElementText() == "1";
-                }
-                else if (XML_NAME_EQUALS(name, "IsAppCollectorGame")) {
-                    apps.last().isAppCollectorGame = xmlReader.readElementText() == "1";
-                }
+            else {
+                xmlReader.skipCurrentElement();
             }
         }
     }
 
-    if (xmlReader.hasError() || (!apps.isEmpty() && !apps.last().isInitialized())) {
-        qWarning() << "Invalid applist XML";
+    if (xmlReader.hasError()) {
+        qWarning() << "Invalid applist XML:" << xmlReader.errorString();
         throw std::runtime_error("Invalid applist XML");
     }
 
