@@ -1496,7 +1496,7 @@ void DrmRenderer::blitOverlayToCompositionSurface(Overlay::OverlayType type, SDL
                     (y * m_OverlayCompositionSurface->pitch);
                 auto bpp = m_OverlayCompositionSurface->format->BytesPerPixel;
 
-                if (y < overlayRect->y || y > overlayRect->y + overlayRect->h) {
+                if (y < overlayRect->y || y >= overlayRect->y + overlayRect->h) {
                     // Clear the whole row if the overlay doesn't intersect this row
                     memset(dstPixelRow + (overlayUnionRect.x * bpp),
                            0,
@@ -1517,10 +1517,12 @@ void DrmRenderer::blitOverlayToCompositionSurface(Overlay::OverlayType type, SDL
                            overlayRect->w * bpp);
 
                     // Clear columns after the intersection
-                    SDL_assert(overlayUnionRect.w >= overlayRect->w);
+                    int trailingPixels = (overlayUnionRect.x + overlayUnionRect.w) -
+                                         (overlayRect->x + overlayRect->w);
+                    SDL_assert(trailingPixels >= 0);
                     memset(dstPixelRow + ((overlayRect->x + overlayRect->w) * bpp),
                            0,
-                           (overlayUnionRect.w - overlayRect->w) * bpp);
+                           trailingPixels * bpp);
                 }
             }
         }
