@@ -989,7 +989,10 @@ private:
 }
 
 - (id)initWithRenderer:(VTMetalRenderer *)renderer {
-    _renderer = renderer;
+    self = [super init];
+    if (self) {
+        _renderer = renderer;
+    }
     return self;
 }
 
