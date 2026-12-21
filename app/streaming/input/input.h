@@ -142,6 +142,8 @@ public:
 
     void raiseAllKeys();
 
+    void releaseAllEmulatedMouseButtons();
+
     void notifyMouseLeave();
 
     void notifyFocusLost();

@@ -2451,8 +2451,9 @@ DispatchDeferredCleanup:
         QGuiApplication::restoreOverrideCursor();
     }
 
-    // Raise any keys that are still down
+    // Raise any keys and emulated mouse buttons that are still down
     m_InputHandler->raiseAllKeys();
+    m_InputHandler->releaseAllEmulatedMouseButtons();
 
     // Propagate state changes from the SDL window back to the Qt window
     //

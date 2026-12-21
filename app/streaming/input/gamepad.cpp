@@ -84,6 +84,15 @@ static void releaseEmulatedMouseButtons(GamepadState* state)
     state->emulatedMouseButtons = 0;
 }
 
+void SdlInputHandler::releaseAllEmulatedMouseButtons()
+{
+    for (int i = 0; i < MAX_GAMEPADS; i++) {
+        if (m_GamepadState[i].mouseEmulationTimer != 0) {
+            releaseEmulatedMouseButtons(&m_GamepadState[i]);
+        }
+    }
+}
+
 static int getGamepadButtons(GamepadState* state)
 {
     // Handle Select+PS as the clickpad button on PS4/5 controllers without a clickpad mapping
