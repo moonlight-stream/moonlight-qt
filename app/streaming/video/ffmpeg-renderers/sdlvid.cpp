@@ -113,7 +113,14 @@ bool SdlRenderer::isPixelFormatSupported(int videoFormat, AVPixelFormat pixelFor
         const int expectedLog2ChromaW = (videoFormat & VIDEO_FORMAT_MASK_YUV444) ? 0 : 1;
         const int expectedLog2ChromaH = (videoFormat & VIDEO_FORMAT_MASK_YUV444) ? 0 : 1;
 
-        return formatDesc->comp[0].depth == expectedPixelDepth &&
+#if LIBSWSCALE_VERSION_INT >= AV_VERSION_INT(8, 8, 100)
+        bool swsSupported = sws_test_format(pixelFormat, 0);
+#else
+        bool swsSupported = sws_isSupportedInput(pixelFormat);
+#endif
+
+        return swsSupported &&
+               formatDesc->comp[0].depth == expectedPixelDepth &&
                formatDesc->log2_chroma_w == expectedLog2ChromaW &&
                formatDesc->log2_chroma_h == expectedLog2ChromaH;
     }
