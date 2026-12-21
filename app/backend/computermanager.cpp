@@ -578,6 +578,12 @@ void ComputerManager::deleteHost(QSharedPointer<NvComputer> computer)
         m_KnownHosts.remove(computer->uuid);
     }
 
+    // Interrupt polling synchronously so the polling thread stops immediately
+    // even if deferred deletion is delayed or aboutToQuit() fires first.
+    if (pollingEntry != nullptr) {
+        pollingEntry->interrupt();
+    }
+
     m_ActivePairingAttempts.remove(computer->uuid);
 
     // Persist the new host list with this computer deleted
