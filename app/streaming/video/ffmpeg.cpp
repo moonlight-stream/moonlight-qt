@@ -2105,7 +2105,7 @@ void FFmpegVideoDecoder::decoderThreadProc()
                     // request an IDR frame to reset our decoder state.
                     LiRequestIdrFrame();
                 }
-            } while (err == AVERROR(EAGAIN) && !SDL_AtomicGet(&m_DecoderThreadShouldQuit));
+            } while (err == AVERROR(EAGAIN) && m_FramesIn != m_FramesOut && !SDL_AtomicGet(&m_DecoderThreadShouldQuit));
 
             if (err != 0) {
                 // Free the frame if we failed to submit it
