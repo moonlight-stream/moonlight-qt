@@ -492,13 +492,17 @@ void ComputerManager::handleComputerStateChanged(QSharedPointer<NvComputer> comp
 
     emit computerStateChanged(computer);
 
-    if (computer->pendingQuit && computer->currentGameId == 0) {
-        computer->pendingQuit = false;
-        emit quitAppCompleted(QVariant());
-    }
-
     // Save updates to this host
     saveHost(computer);
+}
+
+void ComputerManager::handleQuitAppCompleted(QSharedPointer<NvComputer> computer, QString error)
+{
+    if (error.isEmpty()) {
+        handleComputerStateChanged(computer);
+    }
+
+    emit quitAppCompleted(error.isEmpty() ? QVariant() : error);
 }
 
 void ComputerManager::handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error, quint64 attemptId)
@@ -689,15 +693,12 @@ public:
     PendingQuitTask(ComputerManager* computerManager, QSharedPointer<NvComputer> computer)
         : m_Computer(computer)
     {
-        connect(this, &PendingQuitTask::quitAppFailed,
-                computerManager, &ComputerManager::quitAppCompleted);
-        connect(this, &PendingQuitTask::quitAppSucceeded,
-                computerManager, &ComputerManager::handleComputerStateChanged);
+        connect(this, &PendingQuitTask::quitAppCompleted,
+                computerManager, &ComputerManager::handleQuitAppCompleted);
     }
 
 signals:
-    void quitAppFailed(QString error);
-    void quitAppSucceeded(QSharedPointer<NvComputer> computer);
+    void quitAppCompleted(QSharedPointer<NvComputer> computer, QString error);
 
 private:
     void run()
@@ -705,35 +706,31 @@ private:
         NvHTTP http(m_Computer.data());
 
         try {
-            if (m_Computer->currentGameId != 0) {
-                http.quitApp();
+            int currentGameId;
+            {
+                QReadLocker lock(&m_Computer->lock);
+                currentGameId = m_Computer->currentGameId;
             }
 
-            {
+            if (currentGameId != 0) {
+                http.quitApp();
+
                 QWriteLocker lock(&m_Computer->lock);
                 m_Computer->currentGameId = 0;
             }
 
-            emit quitAppSucceeded(m_Computer);
+            emit quitAppCompleted(m_Computer, QString());
         } catch (const GfeHttpResponseException& e) {
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
-            }
             if (e.getStatusCode() == 599) {
                 // 599 is a special code we make a custom message for
-                emit quitAppFailed(tr("The running game wasn't started by this PC. "
-                                      "You must quit the game on the host PC manually or use the device that originally started the game."));
+                emit quitAppCompleted(m_Computer, tr("The running game wasn't started by this PC. "
+                                                     "You must quit the game on the host PC manually or use the device that originally started the game."));
             }
             else {
-                emit quitAppFailed(e.toQString());
+                emit quitAppCompleted(m_Computer, e.toQString());
             }
         } catch (const QtNetworkReplyException& e) {
-            {
-                QWriteLocker lock(&m_Computer->lock);
-                m_Computer->pendingQuit = false;
-            }
-            emit quitAppFailed(e.toQString());
+            emit quitAppCompleted(m_Computer, e.toQString());
         }
     }
 
@@ -742,9 +739,6 @@ private:
 
 void ComputerManager::quitRunningApp(QSharedPointer<NvComputer> computer)
 {
-    QWriteLocker lock(&computer->lock);
-    computer->pendingQuit = true;
-
     PendingQuitTask* quit = new PendingQuitTask(this, computer);
     QThreadPool::globalInstance()->start(quit);
 }

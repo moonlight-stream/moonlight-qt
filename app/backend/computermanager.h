@@ -263,6 +263,8 @@ private slots:
 
     void handlePairingCompleted(QSharedPointer<NvComputer> computer, QString error, quint64 attemptId);
 
+    void handleQuitAppCompleted(QSharedPointer<NvComputer> computer, QString error);
+
     void handleMdnsServiceResolved(MdnsPendingComputer* computer, QVector<QHostAddress>& addresses);
 
 private:
