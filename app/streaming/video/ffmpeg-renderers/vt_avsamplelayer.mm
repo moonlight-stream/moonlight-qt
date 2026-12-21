@@ -220,6 +220,29 @@ public:
         // these attachments for consistent behavior.
         CVBufferRemoveAttachment(pixBuf, kCVImageBufferPixelAspectRatioKey);
 
+        // Ensure the CVPixelBuffer's clean aperture matches the cropped AVFrame dimensions.
+        // FFmpeg doesn't currently set this attachment when it trims padding.
+        CGRect cleanRect = CVImageBufferGetCleanRect(pixBuf);
+        if (cleanRect.size.width > frame->width || cleanRect.size.height > frame->height) {
+            size_t bufWidth = CVPixelBufferGetWidth(pixBuf);
+            size_t bufHeight = CVPixelBufferGetHeight(pixBuf);
+            int cropWidth = qMin(frame->width, (int)bufWidth);
+            int cropHeight = qMin(frame->height, (int)bufHeight);
+
+            // Assume padding is on the right and bottom (top-left origin at 0, 0).
+            // Clean aperture offsets are relative to the center of the image buffer.
+            NSDictionary* cleanAperture = @{
+                (__bridge NSString*)kCVImageBufferCleanApertureWidthKey: @(cropWidth),
+                (__bridge NSString*)kCVImageBufferCleanApertureHeightKey: @(cropHeight),
+                (__bridge NSString*)kCVImageBufferCleanApertureHorizontalOffsetKey: @(((double)cropWidth - (double)bufWidth) / 2.0),
+                (__bridge NSString*)kCVImageBufferCleanApertureVerticalOffsetKey: @(((double)cropHeight - (double)bufHeight) / 2.0),
+            };
+            CVBufferRemoveAttachment(pixBuf, kCVImageBufferPreferredCleanApertureKey);
+            CVBufferSetAttachment(pixBuf, kCVImageBufferCleanApertureKey,
+                                  (__bridge CFDictionaryRef)cleanAperture,
+                                  kCVAttachmentMode_ShouldPropagate);
+        }
+
         // Reset m_ColorSpace if the frame format changes. This can happen when
         // a game enters or exits HDR mode (Rec 601 -> Rec 2020 or Rec 2020 SDR <-> PQ).
         if (hasFrameFormatChanged(frame)) {
