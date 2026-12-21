@@ -31,9 +31,14 @@ void AppModel::initialize(ComputerManager* computerManager, QString computerUuid
         return;
     }
 
-    m_CurrentGameId = m_Computer->currentGameId;
+    QVector<NvApp> appList;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        m_CurrentGameId = m_Computer->currentGameId;
+        appList = m_Computer->appList;
+    }
 
-    updateAppList(m_Computer->appList);
+    updateAppList(appList);
 }
 
 int AppModel::getRunningAppId()
@@ -100,7 +105,7 @@ QVariant AppModel::data(const QModelIndex &index, int role) const
     case NameRole:
         return app.name;
     case RunningRole:
-        return m_Computer->currentGameId == app.id;
+        return m_CurrentGameId == app.id;
     case BoxArtRole:
         // FIXME: const-correctness
         return const_cast<BoxArtManager&>(m_BoxArtManager).loadBoxArt(m_Computer, app);
@@ -272,10 +277,22 @@ void AppModel::handleComputerStateChanged(QSharedPointer<NvComputer> computer)
         return;
     }
 
+    NvComputer::ComputerState state;
+    NvComputer::PairState pairState;
+    QVector<NvApp> appList;
+    int currentGameId;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        state = m_Computer->state;
+        pairState = m_Computer->pairState;
+        appList = m_Computer->appList;
+        currentGameId = m_Computer->currentGameId;
+    }
+
     // If the computer has gone offline or we've been unpaired,
     // signal the UI so we can go back to the PC view.
-    if (m_Computer->state == NvComputer::CS_OFFLINE ||
-            m_Computer->pairState == NvComputer::PS_NOT_PAIRED) {
+    if (state == NvComputer::CS_OFFLINE ||
+            pairState == NvComputer::PS_NOT_PAIRED) {
         emit computerLost();
         return;
     }
@@ -283,15 +300,18 @@ void AppModel::handleComputerStateChanged(QSharedPointer<NvComputer> computer)
     // First, process additions/removals from the app list. This
     // is required because the new game may now be running, so
     // we can't check that first.
-    if (computer->appList != m_AllApps) {
-        updateAppList(computer->appList);
+    if (appList != m_AllApps) {
+        updateAppList(appList);
     }
 
     // Finally, process changes to the active app
-    if (computer->currentGameId != m_CurrentGameId) {
+    if (currentGameId != m_CurrentGameId) {
+        int oldGameId = m_CurrentGameId;
+        m_CurrentGameId = currentGameId;
+
         // First, invalidate the running state of newly running game
         for (int i = 0; i < m_VisibleApps.count(); i++) {
-            if (m_VisibleApps[i].id == computer->currentGameId) {
+            if (m_VisibleApps[i].id == m_CurrentGameId) {
                 emit dataChanged(createIndex(i, 0),
                                  createIndex(i, 0),
                                  QVector<int>() << RunningRole);
@@ -300,9 +320,9 @@ void AppModel::handleComputerStateChanged(QSharedPointer<NvComputer> computer)
         }
 
         // Next, invalidate the running state of the old game (if it exists)
-        if (m_CurrentGameId != 0) {
+        if (oldGameId != 0) {
             for (int i = 0; i < m_VisibleApps.count(); i++) {
-                if (m_VisibleApps[i].id == m_CurrentGameId) {
+                if (m_VisibleApps[i].id == oldGameId) {
                     emit dataChanged(createIndex(i, 0),
                                      createIndex(i, 0),
                                      QVector<int>() << RunningRole);
@@ -310,9 +330,6 @@ void AppModel::handleComputerStateChanged(QSharedPointer<NvComputer> computer)
                 }
             }
         }
-
-        // Now update our internal state
-        m_CurrentGameId = m_Computer->currentGameId;
     }
 }
 
