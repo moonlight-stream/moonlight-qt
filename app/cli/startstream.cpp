@@ -18,6 +18,8 @@ enum State {
     StateInit,
     StateSeekComputer,
     StateSeekApp,
+    StateWaitQuitConfirm,
+    StateQuittingApp,
     StateStartSession,
     StateFailure,
 };
@@ -89,6 +91,8 @@ public:
             Session* session = new Session(m_Computer, app, m_Preferences);
             emit q->sessionCreated(app.name, session);
         } else {
+            m_State = StateWaitQuitConfirm;
+            m_App = app;
             emit q->appQuitRequired(runningAppName);
         }
 
@@ -151,17 +155,22 @@ public:
         // Occurs when there was another app running on computer and user accepted quit
         // confirmation dialog
         case Event::AppQuitRequested:
-            if (m_State == StateSeekApp) {
+            if (m_State == StateWaitQuitConfirm) {
+                m_State = StateQuittingApp;
                 m_ComputerManager->quitRunningApp(m_Computer);
             }
             break;
-        // Occurs when the previous app quit has been completed, handles quitting errors if any
-        // happened. ComputerUpdated event's handler handles session start when previous app has
-        // quit.
+        // Occurs when the previous app quit has been completed
         case Event::AppQuitCompleted:
-            if (m_State == StateSeekApp && !event.errorMessage.isEmpty()) {
-                m_State = StateFailure;
-                emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
+            if (m_State == StateQuittingApp) {
+                if (event.errorMessage.isEmpty()) {
+                    m_State = StateStartSession;
+                    Session* session = new Session(m_Computer, m_App, m_Preferences);
+                    emit q->sessionCreated(m_App.name, session);
+                } else {
+                    m_State = StateFailure;
+                    emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
+                }
             }
             break;
         // Occurs when computer or app search timed out
@@ -206,6 +215,7 @@ public:
     QPointer<ComputerManager> m_ComputerManager;
     ComputerSeeker *m_ComputerSeeker;
     QSharedPointer<NvComputer> m_Computer;
+    NvApp m_App;
     State m_State;
     QTimer *m_TimeoutTimer;
     bool m_PollingStarted = false;

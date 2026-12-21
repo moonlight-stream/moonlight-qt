@@ -79,9 +79,8 @@ Item {
         property string appName : ""
 
         function quitApp() {
-            var component = Qt.createComponent("QuitSegue.qml")
-            var params = {"appName": appName, "quitRunningAppFn": function() { launcher.quitRunningApp() }}
-            stackView.push(component, params)
+            stageLabel.text = qsTranslate("QuitSegue", "Quitting %1...").arg(appName)
+            launcher.quitRunningApp()
         }
 
         onAccepted: quitApp()
