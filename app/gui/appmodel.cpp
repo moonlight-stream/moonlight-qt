@@ -170,12 +170,16 @@ void AppModel::updateAppList(QVector<NvApp> newList)
 
     QVector<NvApp> newVisibleList = getVisibleApps(newList);
 
-    // Process removals and updates first
+    // Process removals and updates first, keeping remaining entries in the
+    // relative order of newVisibleList so the insertion pass reproduces its
+    // exact ordering (including name ties).
+    int lastNewIndex = -1;
     for (int i = 0; i < m_VisibleApps.count(); i++) {
         const NvApp& existingApp = m_VisibleApps.at(i);
 
         bool found = false;
-        for (const NvApp& newApp : std::as_const(newVisibleList)) {
+        for (int j = lastNewIndex + 1; j < newVisibleList.count(); j++) {
+            const NvApp& newApp = newVisibleList.at(j);
             if (existingApp.id == newApp.id) {
                 // If the sort key changed, remove it here and let the insertion
                 // pass re-insert it at its new sorted position.
@@ -189,6 +193,7 @@ void AppModel::updateAppList(QVector<NvApp> newList)
                     emit dataChanged(createIndex(i, 0), createIndex(i, 0));
                 }
 
+                lastNewIndex = j;
                 found = true;
                 break;
             }
@@ -203,26 +208,11 @@ void AppModel::updateAppList(QVector<NvApp> newList)
     }
 
     // Process additions now
-    for (const NvApp& newApp : std::as_const(newVisibleList)) {
-        int insertionIndex = m_VisibleApps.size();
-        bool found = false;
-
-        for (int i = 0; i < m_VisibleApps.count(); i++) {
-            const NvApp& existingApp = m_VisibleApps.at(i);
-
-            if (existingApp.id == newApp.id) {
-                found = true;
-                break;
-            }
-            else if (insertionIndex == m_VisibleApps.size() &&
-                     existingApp.name.toLower() > newApp.name.toLower()) {
-                insertionIndex = i;
-            }
-        }
-
-        if (!found) {
-            beginInsertRows(QModelIndex(), insertionIndex, insertionIndex);
-            m_VisibleApps.insert(insertionIndex, newApp);
+    for (int i = 0; i < newVisibleList.count(); i++) {
+        const NvApp& newApp = newVisibleList.at(i);
+        if (i >= m_VisibleApps.count() || m_VisibleApps.at(i) != newApp) {
+            beginInsertRows(QModelIndex(), i, i);
+            m_VisibleApps.insert(i, newApp);
             endInsertRows();
         }
     }
