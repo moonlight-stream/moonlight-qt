@@ -391,7 +391,7 @@ void SdlInputHandler::setCaptureActive(bool active)
         }
     }
     else {
-        m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
+        releasePendingMouseCapture();
         m_MouseWasInVideoRegion = false;
 
         if (m_FakeMouseCaptureActive) {

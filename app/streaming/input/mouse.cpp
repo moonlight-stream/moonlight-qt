@@ -26,6 +26,15 @@ void SdlInputHandler::notifyMouseLeave()
     }
 }
 
+void SdlInputHandler::releasePendingMouseCapture()
+{
+    if (m_NeedsManualCaptureOnLeave && (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MOUSE_CAPTURE)) {
+        // Stop capturing the mouse now
+        SDL_CaptureMouse(SDL_FALSE);
+    }
+    m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
+}
+
 void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
 {
     int button;
@@ -90,7 +99,7 @@ void SdlInputHandler::handleMouseButtonEvent(SDL_MouseButtonEvent* event)
                            button);
 
     if (event->state == SDL_RELEASED && SDL_GetMouseState(nullptr, nullptr) == 0) {
-        m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
+        releasePendingMouseCapture();
     }
 }
 
@@ -155,13 +164,7 @@ void SdlInputHandler::handleMouseMotionEvent(SDL_MouseMotionEvent* event)
         // c) a mouse button is still down from before the cursor left the video region (to allow smooth dragging)
         Uint32 buttonState = SDL_GetMouseState(nullptr, nullptr);
         if (buttonState == 0) {
-            if (m_PendingMouseButtonsAllUpOnVideoRegionLeave) {
-                if (m_NeedsManualCaptureOnLeave) {
-                    // Stop capturing the mouse now
-                    SDL_CaptureMouse(SDL_FALSE);
-                }
-                m_PendingMouseButtonsAllUpOnVideoRegionLeave = false;
-            }
+            releasePendingMouseCapture();
         }
         if (mouseInVideoRegion || m_MouseWasInVideoRegion || m_PendingMouseButtonsAllUpOnVideoRegionLeave) {
             LiSendMousePositionEvent((short)x, (short)y, dst.w, dst.h);

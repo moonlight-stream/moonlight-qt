@@ -196,6 +196,8 @@ private:
 
     void handleRelativeFingerEvent(SDL_TouchFingerEvent* event);
 
+    void releasePendingMouseCapture();
+
     void performSpecialKeyCombo(KeyCombo combo);
 
     static
