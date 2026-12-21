@@ -1004,29 +1004,37 @@ void SdlInputHandler::setMotionEventState(uint16_t controllerNumber, uint8_t mot
     }
 
     uint32_t reportPeriodMs = reportRateHz ? SDL_max(1000U / reportRateHz, 1U) : 0;
+    bool sensorEnabled = false;
 
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (m_GamepadState[i].controller == nullptr || m_GamepadState[i].index != controllerNumber) {
             continue;
         }
 
-        if (reportRateHz != 0 && !SDL_GameControllerHasSensor(m_GamepadState[i].controller, sensorType)) {
+        if (!SDL_GameControllerHasSensor(m_GamepadState[i].controller, sensorType)) {
             continue;
         }
 
-        if (motionType == LI_MOTION_TYPE_ACCEL) {
-            m_GamepadState[i].accelReportPeriodMs = reportPeriodMs;
-        }
-        else {
-            m_GamepadState[i].gyroReportPeriodMs = reportPeriodMs;
-        }
-
-        SDL_GameControllerSetSensorEnabled(m_GamepadState[i].controller, sensorType, reportRateHz ? SDL_TRUE : SDL_FALSE);
-
         // Only enable motion sensors on a single controller per index to avoid
         // streaming conflicting interleaved sensor readings to the host.
-        if (reportRateHz != 0) {
-            break;
+        bool shouldEnable = reportRateHz != 0 && !sensorEnabled;
+        if (shouldEnable && SDL_GameControllerSetSensorEnabled(m_GamepadState[i].controller, sensorType, SDL_TRUE) == 0) {
+            if (motionType == LI_MOTION_TYPE_ACCEL) {
+                m_GamepadState[i].accelReportPeriodMs = reportPeriodMs;
+            }
+            else {
+                m_GamepadState[i].gyroReportPeriodMs = reportPeriodMs;
+            }
+            sensorEnabled = true;
+        }
+        else {
+            if (motionType == LI_MOTION_TYPE_ACCEL) {
+                m_GamepadState[i].accelReportPeriodMs = 0;
+            }
+            else {
+                m_GamepadState[i].gyroReportPeriodMs = 0;
+            }
+            SDL_GameControllerSetSensorEnabled(m_GamepadState[i].controller, sensorType, SDL_FALSE);
         }
     }
 #endif
