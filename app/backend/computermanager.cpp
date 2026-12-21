@@ -913,6 +913,13 @@ private:
 
             // Update the polled computer with the HTTPS information
             NvComputer httpsComputer(http, serverInfo);
+            if (httpsComputer.uuid != newComputer->uuid) {
+                qWarning() << "HTTPS serverinfo UUID mismatch:" << httpsComputer.uuid << "!=" << newComputer->uuid;
+                if (!m_Mdns) {
+                    emit computerAddCompleted(false, false);
+                }
+                return;
+            }
             newComputer->update(httpsComputer);
         }
 
