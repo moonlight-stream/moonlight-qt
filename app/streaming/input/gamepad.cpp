@@ -60,29 +60,43 @@ void SdlInputHandler::sendGamepadState(GamepadState* state)
 {
     SDL_assert(m_GamepadMask == 0x1 || m_MultiController);
 
-    // Handle Select+PS as the clickpad button on PS4/5 controllers without a clickpad mapping
-    int buttons = state->buttons;
-    if (state->clickpadButtonEmulationEnabled) {
-        if (state->buttons == (BACK_FLAG | SPECIAL_FLAG)) {
-            buttons = TOUCHPAD_FLAG;
-            state->emulatedClickpadButtonDown = true;
-        }
-        else if (state->emulatedClickpadButtonDown) {
-            buttons &= ~TOUCHPAD_FLAG;
-            state->emulatedClickpadButtonDown = false;
-        }
-    }
+    int buttons = 0;
+    unsigned char lt = 0;
+    unsigned char rt = 0;
+    short lsX = 0;
+    short lsY = 0;
+    short rsX = 0;
+    short rsY = 0;
 
-    unsigned char lt = state->lt;
-    unsigned char rt = state->rt;
-    short lsX = state->lsX;
-    short lsY = state->lsY;
-    short rsX = state->rsX;
-    short rsY = state->rsY;
+    if (state->mouseEmulationTimer == 0) {
+        // Handle Select+PS as the clickpad button on PS4/5 controllers without a clickpad mapping
+        buttons = state->buttons;
+        if (state->clickpadButtonEmulationEnabled) {
+            if (state->buttons == (BACK_FLAG | SPECIAL_FLAG)) {
+                buttons = TOUCHPAD_FLAG;
+                state->emulatedClickpadButtonDown = true;
+            }
+            else if (state->emulatedClickpadButtonDown) {
+                buttons &= ~TOUCHPAD_FLAG;
+                state->emulatedClickpadButtonDown = false;
+            }
+        }
+
+        lt = state->lt;
+        rt = state->rt;
+        lsX = state->lsX;
+        lsY = state->lsY;
+        rsX = state->rsX;
+        rsY = state->rsY;
+    }
 
     // When in single controller mode, merge all gamepad state together
     if (!m_MultiController) {
         for (int i = 0; i < MAX_GAMEPADS; i++) {
+            if (m_GamepadState[i].mouseEmulationTimer != 0) {
+                continue;
+            }
+
             if (m_GamepadState[i].index == state->index) {
                 buttons |= m_GamepadState[i].buttons;
                 if (lt < m_GamepadState[i].lt) {
@@ -380,11 +394,11 @@ void SdlInputHandler::handleControllerButtonEvent(SDL_ControllerButtonEvent* eve
                     Session::get()->notifyMouseEmulationMode(false);
                 }
                 else if (m_GamepadMouse) {
-                    // Send the start button up event to the host, since we won't do it below
-                    sendGamepadState(state);
-
                     void* slotParam = (void*)(uintptr_t)(state - m_GamepadState);
                     state->mouseEmulationTimer = SDL_AddTimer(MOUSE_EMULATION_POLLING_INTERVAL, SdlInputHandler::mouseEmulationTimerCallback, slotParam);
+
+                    // Send a neutral state for this gamepad before suppressing updates
+                    sendGamepadState(state);
 
                     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                                 "Mouse emulation active");
