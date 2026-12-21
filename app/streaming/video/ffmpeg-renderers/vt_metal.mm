@@ -24,8 +24,6 @@ extern "C" {
 
 #include <QtGlobal>
 
-#include <math.h>
-
 struct CscParams
 {
     simd_half3x3 matrix;
@@ -222,7 +220,8 @@ public:
 
             // This assumes plane 0 is exclusively the Y component
             SDL_assert(formatDesc->comp[0].step == 1 || formatDesc->comp[0].step == 2);
-            return pow(2, (formatDesc->comp[0].step * 8) - formatDesc->comp[0].depth);
+            int bitShift = (formatDesc->comp[0].step * 8) - formatDesc->comp[0].depth - formatDesc->comp[0].shift;
+            return bitShift > 0 ? (1 << bitShift) : 1;
         }
     }
 
@@ -353,32 +352,32 @@ public:
         NSUInteger planeWidth = planeIndex ? AV_CEIL_RSHIFT(frame->width, formatDesc->log2_chroma_w) : frame->width;
         NSUInteger planeHeight = planeIndex ? AV_CEIL_RSHIFT(frame->height, formatDesc->log2_chroma_h) : frame->height;
 
-        // Recreate the texture if the plane size changes
+        bool isBiplanarChroma = planeIndex == 1 && av_pix_fmt_count_planes((AVPixelFormat)frame->format) == 2;
+        MTLPixelFormat metalFormat;
+        if (formatDesc->comp[planeIndex].step == (isBiplanarChroma ? 2 : 1)) {
+            metalFormat = isBiplanarChroma ? MTLPixelFormatRG8Unorm : MTLPixelFormatR8Unorm;
+        }
+        else if (formatDesc->comp[planeIndex].step == (isBiplanarChroma ? 4 : 2)) {
+            metalFormat = isBiplanarChroma ? MTLPixelFormatRG16Unorm : MTLPixelFormatR16Unorm;
+        }
+        else {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Unhandled plane step: %d (plane: %d)",
+                         formatDesc->comp[planeIndex].step,
+                         planeIndex);
+            SDL_assert(false);
+            return nil;
+        }
+
+        // Recreate the texture if the plane size or format changes
         if (m_SwMappingTextures[planeIndex] && (m_SwMappingTextures[planeIndex].width != planeWidth ||
-                                                m_SwMappingTextures[planeIndex].height != planeHeight)) {
+                                                m_SwMappingTextures[planeIndex].height != planeHeight ||
+                                                m_SwMappingTextures[planeIndex].pixelFormat != metalFormat)) {
             [m_SwMappingTextures[planeIndex] release];
             m_SwMappingTextures[planeIndex] = nil;
         }
 
         if (!m_SwMappingTextures[planeIndex]) {
-            MTLPixelFormat metalFormat;
-
-            switch (formatDesc->comp[planeIndex].step) {
-            case 1:
-                metalFormat = MTLPixelFormatR8Unorm;
-                break;
-            case 2:
-                metalFormat = MTLPixelFormatR16Unorm;
-                break;
-            default:
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                             "Unhandled plane step: %d (plane: %d)",
-                             formatDesc->comp[planeIndex].step,
-                             planeIndex);
-                SDL_assert(false);
-                return nil;
-            }
-
             auto texDesc = [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:metalFormat
                                                                               width:planeWidth
                                                                              height:planeHeight
@@ -482,12 +481,21 @@ public:
     virtual void renderFrameIntoDrawable(AVFrame* frame, id<CAMetalDrawable> drawable)
     { @autoreleasepool {
         std::array<CVMetalTextureRef, MAX_VIDEO_PLANES> cvMetalTextures;
+        std::array<id<MTLTexture>, MAX_VIDEO_PLANES> swTextures = {};
         size_t planes = getFramePlaneCount(frame);
         SDL_assert(planes <= MAX_VIDEO_PLANES);
 
         if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
             if (!createTexturesFromFrame(frame, cvMetalTextures)) {
                 return;
+            }
+        }
+        else {
+            for (size_t i = 0; i < planes; i++) {
+                swTextures[i] = mapPlaneForSoftwareFrame(frame, i);
+                if (!swTextures[i]) {
+                    return;
+                }
             }
         }
 
@@ -515,7 +523,7 @@ public:
         }
         else {
             for (size_t i = 0; i < planes; i++) {
-                [renderEncoder setFragmentTexture:mapPlaneForSoftwareFrame(frame, i) atIndex:i];
+                [renderEncoder setFragmentTexture:swTextures[i] atIndex:i];
             }
         }
         [renderEncoder setFragmentBuffer:m_CscParamsBuffer offset:0 atIndex:0];
@@ -908,6 +916,8 @@ public:
 
                 int planes = av_pix_fmt_count_planes(pixelFormat);
                 return (planes == 2 || planes == 3) &&
+                       !(formatDesc->flags & (AV_PIX_FMT_FLAG_BE | AV_PIX_FMT_FLAG_RGB)) &&
+                       (planes != 2 || formatDesc->comp[1].offset < formatDesc->comp[2].offset) &&
                        formatDesc->comp[0].depth == expectedPixelDepth &&
                        formatDesc->log2_chroma_w == expectedLog2ChromaW &&
                        formatDesc->log2_chroma_h == expectedLog2ChromaH;
