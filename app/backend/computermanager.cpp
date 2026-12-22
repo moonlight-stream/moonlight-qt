@@ -1208,6 +1208,13 @@ private:
             }
 
             NvComputer httpsComputer(http, serverInfo);
+            if (httpsComputer.legacyUniqueId != newComputer->legacyUniqueId) {
+                qWarning() << "HTTPS serverinfo uniqueid mismatch:" << httpsComputer.legacyUniqueId << "!=" << newComputer->legacyUniqueId;
+                if (!m_Mdns) {
+                    emit computerAddCompleted(false, false);
+                }
+                return;
+            }
             httpsComputer.uuid = verified.serverId;
             httpsComputer.serverId = verified.serverId;
             newComputer->update(httpsComputer);
