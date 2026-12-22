@@ -156,7 +156,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
 
     switch (status) {
     case LI_PS_OK:
-        if (m_ExpectedServerId.isEmpty() && pinnedServerCert.isNull()) {
+        if (!NvComputer::isCaTrustedServerId(m_ExpectedServerId) && pinnedServerCert.isNull()) {
             return PairState::FAILED;
         }
         serverCert = pinnedServerCert;
