@@ -343,16 +343,25 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
     }
 
     // Inflate our hosts from QSettings
-    bool migratedAnyOffline = false;
-    QSet<QString> claimedServerIds;
     for (int i = 0; i < hosts; i++) {
         settings.setArrayIndex(i);
         QSharedPointer<NvComputer> computer = QSharedPointer<NvComputer>::create(settings);
+        m_KnownHosts[computer->uuid] = computer;
+    }
+    settings.endArray();
 
+    // Collect already-claimed server IDs before migrating any legacy hosts offline,
+    // since legacy UUIDs can sort before already-migrated entries.
+    QSet<QString> claimedServerIds;
+    for (const QSharedPointer<NvComputer>& computer : std::as_const(m_KnownHosts)) {
         if (!computer->serverId.isEmpty()) {
             claimedServerIds.insert(computer->serverId);
         }
-        else if (!computer->serverCert.isNull()) {
+    }
+
+    bool migratedAnyOffline = false;
+    for (const QSharedPointer<NvComputer>& computer : std::as_const(m_KnownHosts)) {
+        if (computer->serverId.isEmpty() && !computer->serverCert.isNull()) {
             // Eagerly migrate single self-signed pinned certificates offline.
             // CA-issued certificates and unpaired hosts will be migrated lazily when next online.
             QByteArray certPem = computer->serverCert.toPem();
@@ -374,10 +383,8 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
             }
         }
 
-        m_KnownHosts[computer->uuid] = computer;
         m_LastSerializedHosts[computer->uuid] = *computer;
     }
-    settings.endArray();
 
     // Fetch latest compatibility data asynchronously
     m_CompatFetcher.start();
