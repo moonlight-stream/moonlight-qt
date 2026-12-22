@@ -42,6 +42,19 @@ public:
         return m_Deleted.loadAcquire() != 0;
     }
 
+    static bool
+    isCaTrustedServerId(const QString& id)
+    {
+        return id.startsWith(QLatin1String(LI_SID_PREFIX_CA));
+    }
+
+    // Caller must hold lock (or be the sole owner)
+    bool
+    isCaTrustedIdentity() const
+    {
+        return isCaTrustedServerId(serverId);
+    }
+
     NvComputer() = default;
 
     // Caller is responsible for synchronizing read access to the other host
@@ -110,6 +123,7 @@ public:
     int serverCodecModeSupport;
     QString gpuModel;
     bool isSupportedServerVersion;
+    QString legacyUniqueId;
 
     // Persisted traits
     NvAddress localAddress;
@@ -120,6 +134,7 @@ public:
     QString name;
     bool hasCustomName;
     QString uuid;
+    QString serverId;
     QSslCertificate serverCert;
     QVector<NvApp> appList;
     bool isNvidiaServerSoftware;

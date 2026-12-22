@@ -215,6 +215,7 @@ class ComputerManager : public QObject
 {
     Q_OBJECT
 
+    friend class PcMonitorThread;
     friend class PendingAddTask;
     friend class PendingPairingTask;
     friend class PendingQuitTask;
@@ -275,6 +276,13 @@ private:
     QHostAddress getBestGlobalAddressV6(QVector<QHostAddress>& addresses);
 
     void startPollingComputer(QSharedPointer<NvComputer> computer);
+
+    QSharedPointer<NvComputer> findHostByServerIdLocked(const QString& serverId) const;
+
+    QSharedPointer<NvComputer> findMatchingLegacyHostLocked(const QString& legacyUuid,
+                                                            const NvAddress& address,
+                                                            uint16_t httpsPort,
+                                                            const QString& verifiedServerId) const;
 
     StreamingPreferences* m_Prefs;
     int m_PollingRef;

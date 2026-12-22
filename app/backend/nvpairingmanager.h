@@ -23,4 +23,5 @@ public:
 
 private:
     NvHTTP m_Http;
+    QString m_ExpectedServerId;
 };

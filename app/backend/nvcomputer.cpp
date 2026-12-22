@@ -16,6 +16,7 @@
 
 #define SER_NAME "hostname"
 #define SER_UUID "uuid"
+#define SER_SERVERID "serverid"
 #define SER_MAC "mac"
 #define SER_LOCALADDR "localaddress"
 #define SER_LOCALPORT "localport"
@@ -34,6 +35,7 @@ NvComputer::NvComputer(QSettings& settings)
 {
     this->name = settings.value(SER_NAME).toString();
     this->uuid = settings.value(SER_UUID).toString();
+    this->serverId = settings.value(SER_SERVERID).toString();
     this->hasCustomName = settings.value(SER_CUSTOMNAME).toBool();
     this->macAddress = settings.value(SER_MAC).toByteArray();
     if (this->macAddress.size() != 6 || this->macAddress == QByteArray(6, '\0')) {
@@ -47,7 +49,7 @@ NvComputer::NvComputer(QSettings& settings)
                                   settings.value(SER_IPV6PORT, QVariant(DEFAULT_HTTP_PORT)).toUInt());
     this->manualAddress = NvAddress(settings.value(SER_MANUALADDR).toString(),
                                     settings.value(SER_MANUALPORT, QVariant(DEFAULT_HTTP_PORT)).toUInt());
-    this->serverCert = QSslCertificate(settings.value(SER_SRVCERT).toByteArray());
+    this->serverCert = this->isCaTrustedIdentity() ? QSslCertificate() : QSslCertificate(settings.value(SER_SRVCERT).toByteArray());
     this->isNvidiaServerSoftware = settings.value(SER_NVIDIASOFTWARE).toBool();
 
     int appCount = settings.beginReadArray(SER_APPLIST);
@@ -90,6 +92,7 @@ void NvComputer::serialize(QSettings& settings, bool serializeApps) const
     settings.setValue(SER_NAME, name);
     settings.setValue(SER_CUSTOMNAME, hasCustomName);
     settings.setValue(SER_UUID, uuid);
+    settings.setValue(SER_SERVERID, serverId);
     settings.setValue(SER_MAC, macAddress);
     settings.setValue(SER_LOCALADDR, localAddress.address());
     settings.setValue(SER_LOCALPORT, localAddress.port());
@@ -119,6 +122,7 @@ bool NvComputer::isEqualSerialized(const NvComputer &that) const
     return this->name == that.name &&
            this->hasCustomName == that.hasCustomName &&
            this->uuid == that.uuid &&
+           this->serverId == that.serverId &&
            this->macAddress == that.macAddress &&
            this->localAddress == that.localAddress &&
            this->remoteAddress == that.remoteAddress &&
@@ -146,7 +150,7 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
         this->name = "UNKNOWN";
     }
 
-    this->uuid = NvHTTP::getXmlString(serverInfo, "uniqueid");
+    this->legacyUniqueId = NvHTTP::getXmlString(serverInfo, "uniqueid");
     QString newMacString = NvHTTP::getXmlString(serverInfo, "mac");
     QStringList macOctets = newMacString.split(':');
     if (macOctets.size() == 6) {
@@ -510,12 +514,21 @@ QVector<NvAddress> NvComputer::uniqueAddresses() const
     QReadLocker readLocker(&lock);
     QVector<NvAddress> uniqueAddressList;
 
-    // Start with addresses correctly ordered
+    // Start with addresses correctly ordered. For CA-trusted hosts, try manualAddress
+    // (the verified DNS hostname) ahead of IP literals so startup polling hits it first.
     uniqueAddressList.append(activeAddress);
-    uniqueAddressList.append(localAddress);
-    uniqueAddressList.append(remoteAddress);
-    uniqueAddressList.append(ipv6Address);
-    uniqueAddressList.append(manualAddress);
+    if (isCaTrustedIdentity()) {
+        uniqueAddressList.append(manualAddress);
+        uniqueAddressList.append(localAddress);
+        uniqueAddressList.append(remoteAddress);
+        uniqueAddressList.append(ipv6Address);
+    }
+    else {
+        uniqueAddressList.append(localAddress);
+        uniqueAddressList.append(remoteAddress);
+        uniqueAddressList.append(ipv6Address);
+        uniqueAddressList.append(manualAddress);
+    }
 
     // Prune duplicates (always giving precedence to the first)
     for (int i = 0; i < uniqueAddressList.count(); i++) {
@@ -547,8 +560,8 @@ bool NvComputer::update(const NvComputer& that)
     QWriteLocker thisLock(&this->lock);
     QReadLocker thatLock(&that.lock);
 
-    // UUID may not change or we're talking to a new PC
-    Q_ASSERT(this->uuid == that.uuid);
+    // Server identity may not change once established
+    Q_ASSERT(this->serverId.isEmpty() || that.serverId.isEmpty() || this->serverId == that.serverId);
 
 #define ASSIGN_IF_CHANGED(field)       \
     if (this->field != that.field) {   \
@@ -574,6 +587,7 @@ bool NvComputer::update(const NvComputer& that)
         // Only overwrite the name if it's not custom
         ASSIGN_IF_CHANGED(name);
     }
+    ASSIGN_IF_CHANGED_AND_NONEMPTY(serverId);
     ASSIGN_IF_CHANGED_AND_NONEMPTY(macAddress);
     ASSIGN_IF_CHANGED_AND_NONNULL(localAddress);
     ASSIGN_IF_CHANGED_AND_NONNULL(remoteAddress);
@@ -592,7 +606,15 @@ bool NvComputer::update(const NvComputer& that)
     ASSIGN_IF_CHANGED(isNvidiaServerSoftware);
     ASSIGN_IF_CHANGED(maxLumaPixelsHEVC);
     ASSIGN_IF_CHANGED(gpuModel);
-    ASSIGN_IF_CHANGED_AND_NONNULL(serverCert);
+    if (this->isCaTrustedIdentity()) {
+        if (!this->serverCert.isNull()) {
+            this->serverCert = QSslCertificate();
+            changed = true;
+        }
+    }
+    else {
+        ASSIGN_IF_CHANGED_AND_NONNULL(serverCert);
+    }
     ASSIGN_IF_CHANGED_AND_NONEMPTY(displayModes);
 
     if (!that.appList.isEmpty()) {

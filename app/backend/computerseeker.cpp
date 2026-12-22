@@ -51,7 +51,9 @@ bool ComputerSeeker::matchComputer(QSharedPointer<NvComputer> computer) const
 {
     QString value = m_ComputerName.toLower();
 
-    if (computer->name.toLower() == value || computer->uuid.toLower() == value) {
+    if (computer->name.toLower() == value ||
+        computer->uuid.toLower() == value ||
+        (!computer->serverId.isEmpty() && computer->serverId.toLower() == value)) {
         return true;
     }
 

@@ -1,4 +1,5 @@
 #include "nvpairingmanager.h"
+#include "nvcomputer.h"
 
 #include <Limelight.h>
 
@@ -22,10 +23,19 @@ struct HttpRequestDataDeleter
         LiFreeHttpRequestData(req);
     }
 };
+
+struct ServerIdentityDeleter
+{
+    static inline void cleanup(PSERVER_IDENTITY id)
+    {
+        LiFreeServerIdentity(id);
+    }
+};
 }
 
 NvPairingManager::NvPairingManager(NvComputer* computer) :
-    m_Http(computer)
+    m_Http(computer),
+    m_ExpectedServerId(computer->serverId)
 {
 }
 
@@ -69,6 +79,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
 
     QByteArray prevBody;
     QSslCertificate unverifiedServerCert;
+    bool pinPairedCert = false;
     int status = LI_PS_SEND_REQ;
 
     while (true) {
@@ -91,9 +102,39 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
                 continue;
             }
 
-            // Pin this cert for TLS until pairing is complete. If successful, we will propagate
-            // the cert into the NvComputer object and persist it.
-            m_Http.setServerCert(unverifiedServerCert);
+            PSERVER_IDENTITY rawCertId = nullptr;
+            QByteArray addrUtf8 = m_Http.address().address().toUtf8();
+            int idStatus = LiComputeServerIdentityFromCert(req->unverifiedCertPem,
+                                                           addrUtf8.constData(),
+                                                           m_Http.httpsPort(),
+                                                           &rawCertId);
+            QScopedPointer<SERVER_IDENTITY, ServerIdentityDeleter> certId(rawCertId);
+
+            bool validCertId = (idStatus == LI_SID_OK || idStatus == LI_SID_VERIFY_TRUST) &&
+                               certId && certId->serverId != nullptr;
+            if (!validCertId ||
+                (!m_ExpectedServerId.isEmpty() && QString::fromUtf8(certId->serverId) != m_ExpectedServerId)) {
+                qWarning() << "Pairing certificate identity mismatch: status=" << idStatus;
+                PHTTP_REQUEST_DATA unpairReqData = nullptr;
+                if (LiNextPairingStep(ctx.data(), &unpairReqData, nullptr, 0) == LI_PS_SEND_REQ &&
+                    unpairReqData != nullptr) {
+                    QScopedPointer<HTTP_REQUEST_DATA, HttpRequestDataDeleter> unpairReq(unpairReqData);
+                    try {
+                        m_Http.openConnectionToByteArray(buildRequestUrl(unpairReq.data()),
+                                                         nullptr,
+                                                         QString(),
+                                                         static_cast<int>(unpairReq->timeoutMs));
+                    }
+                    catch (...) {}
+                }
+                return PairState::FAILED;
+            }
+
+            // For single self-signed certs, temporarily pin for the pairchallenge
+            // HTTPS request until pairing succeeds. For CA-issued certs, leave
+            // serverCert empty so Qt enforces full OS CA and hostname validation.
+            pinPairedCert = (idStatus == LI_SID_OK);
+            m_Http.setServerCert(pinPairedCert ? unverifiedServerCert : QSslCertificate());
         }
 
         QUrl url = buildRequestUrl(req.data());
@@ -143,7 +184,7 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
         if (unverifiedServerCert.isNull()) {
             return PairState::FAILED;
         }
-        serverCert = unverifiedServerCert;
+        serverCert = pinPairedCert ? unverifiedServerCert : QSslCertificate();
         return PairState::PAIRED;
     case LI_PS_INCORRECT_PIN:
         return PairState::PIN_WRONG;
