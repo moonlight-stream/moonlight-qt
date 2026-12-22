@@ -109,7 +109,7 @@ public:
                 } else {
                     m_State = StateFailure;
                     fprintf(stderr, "%s\n", qPrintable(QObject::tr("Computer %1 has not been paired. "
-                                            "Please open Moonlight to pair before retrieving games list.")
+                                            "Please open Antigravity to pair before retrieving games list.")
                                             .arg(event.computer->name)));
 
                     QCoreApplication::exit(-1);
