@@ -4,6 +4,7 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QScopedPointer>
 #include <QUuid>
 #include <QtNetwork/QNetworkReply>
 #include <QEventLoop>
@@ -28,6 +29,42 @@
 #else
 #define XML_NAME_EQUALS(x, y) ((x) == (u##y))
 #endif
+
+static QString computeSelfSignedSpkiId(const QSslCertificate& cert)
+{
+    struct ServerIdentityDeleter
+    {
+        static inline void cleanup(PSERVER_IDENTITY id)
+        {
+            LiFreeServerIdentity(id);
+        }
+    };
+
+    if (cert.isNull()) {
+        return QString();
+    }
+
+    QByteArray certPem = cert.toPem();
+    PSERVER_IDENTITY rawId = nullptr;
+    int status = LiComputeServerIdentityFromCert(certPem.constData(), nullptr, 0, &rawId);
+    QScopedPointer<SERVER_IDENTITY, ServerIdentityDeleter> id(rawId);
+
+    if (status == LI_SID_OK && id && id->serverId != nullptr) {
+        return QString::fromUtf8(id->serverId);
+    }
+
+    return QString();
+}
+
+static bool isSameSelfSignedSpki(const QSslCertificate& expectedCert, const QSslCertificate& peerCert)
+{
+    QString expectedSpkiId = computeSelfSignedSpkiId(expectedCert);
+    if (expectedSpkiId.isEmpty()) {
+        return false;
+    }
+
+    return computeSelfSignedSpkiId(peerCert) == expectedSpkiId;
+}
 
 NvHTTP::NvHTTP(NvAddress address, uint16_t httpsPort, QSslCertificate serverCert, bool useTrueUid, QNetworkAccessManager* nam, bool preferHttps) :
     m_Nam(nam ? nam : new QNetworkAccessManager(this)),
@@ -504,6 +541,28 @@ void NvHTTP::handleSslErrors(QNetworkReply* reply, const QList<QSslError>& error
 
     if (ignoreErrors) {
         reply->ignoreSslErrors(errors);
+        return;
+    }
+
+    // Allow a renewed single self-signed certificate that retains the same SPKI
+    QList<QSslCertificate> peerChain = reply->sslConfiguration().peerCertificateChain();
+    if (peerChain.size() != 1) {
+        return;
+    }
+
+    const QSslCertificate& peerCert = peerChain.first();
+    if (peerCert.isNull()) {
+        return;
+    }
+
+    for (const QSslError& error : errors) {
+        if (peerCert != error.certificate()) {
+            return;
+        }
+    }
+
+    if (isSameSelfSignedSpki(m_ServerCert, peerCert)) {
+        reply->ignoreSslErrors(errors);
     }
 }
 
@@ -682,6 +741,20 @@ NvHTTP::openConnection(QUrl url,
     // otherwise we could falsely time out a slow response when we connected fine.
     Q_ASSERT(!connectTimer->isActive());
 #endif
+
+    // If a self-signed server renewed its certificate using the same keypair,
+    // update m_ServerCert so callers (such as NvComputer) persist the new cert.
+    if (!m_ServerCert.isNull() && url.scheme() == "https") {
+        QList<QSslCertificate> peerChain = reply->sslConfiguration().peerCertificateChain();
+        if (peerChain.size() == 1) {
+            const QSslCertificate& peerCert = peerChain.first();
+            if (!peerCert.isNull() && peerCert != m_ServerCert &&
+                isSameSelfSignedSpki(m_ServerCert, peerCert)) {
+                qInfo() << "Updating pinned server certificate after same-key renewal for" << m_Address.toString();
+                m_ServerCert = peerCert;
+            }
+        }
+    }
 
     return reply;
 }
