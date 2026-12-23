@@ -9,13 +9,8 @@
 
 #include <openssl/bio.h>
 #include <openssl/crypto.h>
-#include <openssl/opensslv.h>
 #include <openssl/pem.h>
 #include <openssl/rand.h>
-
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-#define OpenSSL_version_num() SSLeay()
-#endif
 
 #define SER_UNIQUEID "uniqueid"
 #define SER_CERT "certificate"
@@ -168,11 +163,7 @@ IdentityManager::getSslKey()
             m_CachedSslKey = QSslKey(m_CachedPrivateKey, keyAlg);
         }
         else if (static_cast<unsigned long>(QSslSocket::sslLibraryVersionNumber()) == OpenSSL_version_num()) {
-#if (OPENSSL_VERSION_NUMBER < 0x10100000L)
-            BIO* bio = BIO_new_mem_buf(const_cast<char*>(m_CachedPrivateKey.constData()), static_cast<int>(m_CachedPrivateKey.size()));
-#else
             BIO* bio = BIO_new_mem_buf(m_CachedPrivateKey.constData(), static_cast<int>(m_CachedPrivateKey.size()));
-#endif
             THROW_BAD_ALLOC_IF_NULL(bio);
 
             EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
