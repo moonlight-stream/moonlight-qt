@@ -149,6 +149,10 @@ NvPairingManager::pair(QString appVersion, QString pin, QSslCertificate& serverC
                                                         postBodyPtr,
                                                         contentType,
                                                         static_cast<int>(req->timeoutMs));
+            if (m_Http.httpsPort() == 0 && qstrcmp(req->path, "/serverinfo") == 0) {
+                uint16_t discoveredHttpsPort = NvHTTP::getXmlString(QString::fromUtf8(prevBody), "HttpsPort").toUShort();
+                m_Http.setHttpsPort(discoveredHttpsPort != 0 ? discoveredHttpsPort : DEFAULT_HTTPS_PORT);
+            }
         }
         catch (...) {
             PHTTP_REQUEST_DATA unpairReqData = nullptr;
