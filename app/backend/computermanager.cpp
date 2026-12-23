@@ -1301,6 +1301,7 @@ private:
 
         // Check if we already know this host (or an unmigrated legacy entry for it)
         bool needsHttpsServerInfo = isCaTrusted;
+        QSslCertificate checkedServerCert;
         {
             QReadLocker lock(&m_ComputerManager->m_Lock);
             QSharedPointer<NvComputer> existingComputer = m_ComputerManager->findHostByServerIdLocked(verified.serverId);
@@ -1320,8 +1321,9 @@ private:
                 else {
                     QReadLocker computerLock(&existingComputer->lock);
                     if (!existingComputer->serverCert.isNull()) {
+                        checkedServerCert = existingComputer->serverCert;
                         http.setPreferHttps(false);
-                        http.setServerCert(existingComputer->serverCert);
+                        http.setServerCert(checkedServerCert);
                         needsHttpsServerInfo = true;
                     }
                 }
@@ -1398,7 +1400,9 @@ private:
                 hostAddress.isInSubnet(QHostAddress("172.16.0.0"), 12) ||
                 hostAddress.isInSubnet(QHostAddress("192.168.0.0"), 16);
 
-        {
+        while (true) {
+            QSslCertificate certToVerify;
+
             // Check if this PC already exists using opportunistic read lock.
             // Only an already-migrated match (found by serverId) can be updated under
             // a read lock; both inserting a new host and migrating an unmigrated legacy
@@ -1427,25 +1431,40 @@ private:
             }
 
             if (existingComputer) {
-                // Fold it into the existing PC
-                bool changed = existingComputer->update(*newComputer);
-
-                // Drop the lock before notifying
-                m_ComputerManager->m_Lock.unlock();
-
-                // For non-mDNS clients, let them know it succeeded
-                if (!m_Mdns) {
-                    emit computerAddCompleted(true, false);
-                }
-
-                // Tell our client if something changed
-                if (changed) {
-                    {
-                        QReadLocker computerLock(&existingComputer->lock);
-                        qInfo() << existingComputer->name << "is now at" << existingComputer->activeAddress.toString();
+                if (!isCaTrusted) {
+                    QReadLocker computerLock(&existingComputer->lock);
+                    if (!existingComputer->serverCert.isNull() && existingComputer->serverCert != checkedServerCert) {
+                        // Host acquired a pinned cert after our initial check; verify over HTTPS
+                        // before merging so we don't overwrite pairState with HTTP-only state.
+                        certToVerify = existingComputer->serverCert;
                     }
-                    emit computerStateChanged(existingComputer);
                 }
+
+                if (certToVerify.isNull()) {
+                    // Fold it into the existing PC
+                    bool changed = existingComputer->update(*newComputer);
+
+                    // Drop the lock before notifying
+                    m_ComputerManager->m_Lock.unlock();
+
+                    // For non-mDNS clients, let them know it succeeded
+                    if (!m_Mdns) {
+                        emit computerAddCompleted(true, false);
+                    }
+
+                    // Tell our client if something changed
+                    if (changed) {
+                        {
+                            QReadLocker computerLock(&existingComputer->lock);
+                            qInfo() << existingComputer->name << "is now at" << existingComputer->activeAddress.toString();
+                        }
+                        emit computerStateChanged(existingComputer);
+                    }
+                    break;
+                }
+
+                // Drop the lock before performing HTTPS re-verification
+                m_ComputerManager->m_Lock.unlock();
             }
             else {
                 // Store this in our active sets
@@ -1477,7 +1496,28 @@ private:
 
                 // Tell our client about this new PC
                 emit computerStateChanged(newComputer);
+                break;
             }
+
+            checkedServerCert = certToVerify;
+            http.setPreferHttps(false);
+            http.setServerCert(checkedServerCert);
+            serverInfo = fetchServerInfo(http);
+            if (serverInfo.isEmpty()) {
+                return;
+            }
+
+            NvComputer httpsComputer(http, serverInfo);
+            if (httpsComputer.legacyUniqueId != newComputer->legacyUniqueId) {
+                qWarning() << "HTTPS serverinfo uniqueid mismatch:" << httpsComputer.legacyUniqueId << "!=" << newComputer->legacyUniqueId;
+                if (!m_Mdns) {
+                    emit computerAddCompleted(false, false);
+                }
+                return;
+            }
+            httpsComputer.uuid = verified.serverId;
+            httpsComputer.serverId = verified.serverId;
+            newComputer->update(httpsComputer);
         }
     }
 
