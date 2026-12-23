@@ -25,9 +25,30 @@ struct HttpRequestDataDeleter
 };
 }
 
+NvPairingManager::ComputerSnapshot::ComputerSnapshot(NvComputer* computer)
+{
+    QReadLocker lock(&computer->lock);
+    activeAddress = computer->activeAddress;
+    activeHttpsPort = computer->activeHttpsPort;
+    serverCert = computer->serverCert;
+    useTrueUid = !computer->isNvidiaServerSoftware;
+    isCaTrusted = computer->isCaTrustedIdentity();
+    serverId = computer->serverId;
+}
+
+NvPairingManager::NvPairingManager(const ComputerSnapshot& snapshot) :
+    m_Http(snapshot.activeAddress,
+           snapshot.activeHttpsPort,
+           snapshot.serverCert,
+           snapshot.useTrueUid,
+           nullptr,
+           snapshot.isCaTrusted),
+    m_ExpectedServerId(snapshot.serverId)
+{
+}
+
 NvPairingManager::NvPairingManager(NvComputer* computer) :
-    m_Http(computer),
-    m_ExpectedServerId(computer->serverId)
+    NvPairingManager(ComputerSnapshot(computer))
 {
 }
 

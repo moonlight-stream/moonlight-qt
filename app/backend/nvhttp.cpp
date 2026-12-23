@@ -84,8 +84,28 @@ NvHTTP::NvHTTP(NvAddress address, uint16_t httpsPort, QSslCertificate serverCert
 }
 
 NvHTTP::NvHTTP(NvComputer* computer, QNetworkAccessManager* nam) :
-    NvHTTP(computer->activeAddress, computer->activeHttpsPort, computer->serverCert, !computer->isNvidiaServerSoftware, nam, computer->isCaTrustedIdentity())
+    m_Nam(nam ? nam : new QNetworkAccessManager(this))
 {
+    m_BaseUrlHttp.setScheme("http");
+    m_BaseUrlHttps.setScheme("https");
+
+    NvAddress activeAddress;
+    uint16_t activeHttpsPort;
+    {
+        QReadLocker lock(&computer->lock);
+        activeAddress = computer->activeAddress;
+        activeHttpsPort = computer->activeHttpsPort;
+        m_ServerCert = computer->serverCert;
+        m_PreferHttps = computer->isCaTrustedIdentity();
+        m_UseTrueUid = !computer->isNvidiaServerSoftware;
+    }
+
+    setAddress(activeAddress);
+    setHttpsPort(activeHttpsPort);
+
+    // Never use a proxy server
+    QNetworkProxy noProxy(QNetworkProxy::NoProxy);
+    m_Nam->setProxy(noProxy);
 }
 
 void NvHTTP::setServerCert(QSslCertificate serverCert)

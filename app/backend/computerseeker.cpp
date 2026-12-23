@@ -51,10 +51,13 @@ bool ComputerSeeker::matchComputer(QSharedPointer<NvComputer> computer) const
 {
     QString value = m_ComputerName.toLower();
 
-    if (computer->name.toLower() == value ||
-        computer->uuid.toLower() == value ||
-        (!computer->serverId.isEmpty() && computer->serverId.toLower() == value)) {
-        return true;
+    {
+        QReadLocker lock(&computer->lock);
+        if (computer->name.toLower() == value ||
+            computer->uuid.toLower() == value ||
+            (!computer->serverId.isEmpty() && computer->serverId.toLower() == value)) {
+            return true;
+        }
     }
 
     const auto uniqueAddresses = computer->uniqueAddresses();
@@ -81,6 +84,7 @@ QSharedPointer<NvComputer> ComputerSeeker::findMatchingComputer() const
 
 bool ComputerSeeker::isOnline(QSharedPointer<NvComputer> computer) const
 {
+    QReadLocker lock(&computer->lock);
     return computer->state == NvComputer::CS_ONLINE;
 }
 
