@@ -169,12 +169,13 @@ private:
                 return false;
             }
 
-            VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, http.httpsPort(), IDENTITY_POLL_TIMEOUT_MS);
+            uint16_t verifiedHttpsPort = http.httpsPort();
+            VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, verifiedHttpsPort, IDENTITY_POLL_TIMEOUT_MS);
             if (!verified.valid) {
                 return false;
             }
 
-            if (!legacyPairedCertMatchesIdentity(serverCert, address, http.httpsPort(), verified.serverId)) {
+            if (!legacyPairedCertMatchesIdentity(serverCert, address, verifiedHttpsPort, verified.serverId)) {
                 qWarning() << "Saved legacy certificate for" << computerName
                            << "does not match verified identity at" << address.toString();
                 return false;
@@ -202,6 +203,12 @@ private:
                 }
                 newState = NvComputer(http, serverInfo);
                 if (newState.legacyUniqueId != computerUuid) {
+                    return false;
+                }
+                if (newState.activeHttpsPort != verifiedHttpsPort) {
+                    qWarning() << "HTTPS serverinfo reported unexpected HttpsPort" << newState.activeHttpsPort
+                               << "while migrating CA-trusted host" << computerName
+                               << "(expected" << verifiedHttpsPort << ")";
                     return false;
                 }
             }
@@ -238,7 +245,7 @@ private:
             }
 
             if (currentServerId.isEmpty() && currentServerCert != serverCert &&
-                !legacyPairedCertMatchesIdentity(currentServerCert, address, http.httpsPort(), verified.serverId)) {
+                !legacyPairedCertMatchesIdentity(currentServerCert, address, verifiedHttpsPort, verified.serverId)) {
                 qWarning() << "Saved legacy certificate for" << computerName
                            << "changed and no longer matches verified identity at" << address.toString();
                 return false;
@@ -251,10 +258,17 @@ private:
             return true;
         }
         else if (isCaTrusted) {
-            // For CA-trusted hosts, verify the CA identity whenever we rediscovered the HTTPS port
-            // (startup, offline->online, or switching addresses). Steady-state polls on the active
-            // address rely on NvHTTP's strict OS CA + hostname verification.
+            if (newState.activeHttpsPort != http.httpsPort()) {
+                qWarning() << "HTTPS serverinfo reported unexpected HttpsPort" << newState.activeHttpsPort
+                           << "for CA-trusted host" << computerName
+                           << "(expected" << http.httpsPort() << ")";
+                return false;
+            }
+
             if (httpsPort == 0) {
+                // For CA-trusted hosts, verify the CA identity whenever we rediscovered the HTTPS port
+                // (startup, offline->online, or switching addresses). Steady-state polls on the active
+                // address rely on NvHTTP's strict OS CA + hostname verification.
                 VerifiedServerIdentity verified = fetchVerifiedServerIdentity(address, http.httpsPort(), IDENTITY_POLL_TIMEOUT_MS);
                 if (!verified.valid || verified.serverId != serverId) {
                     qInfo() << "Found unexpected PC" << newState.name << "looking for" << computerName;
@@ -1258,13 +1272,14 @@ private:
         }
 
         // Fetch and verify the cryptographic server identity over TLS on HttpsPort
-        Q_ASSERT(http.httpsPort() != 0);
+        uint16_t verifiedHttpsPort = http.httpsPort();
+        Q_ASSERT(verifiedHttpsPort != 0);
         VerifiedServerIdentity verified = fetchVerifiedServerIdentity(http.address(),
-                                                                      http.httpsPort(),
+                                                                      verifiedHttpsPort,
                                                                       IDENTITY_ADD_TIMEOUT_MS);
         if (!verified.valid) {
             qWarning() << "Failed to verify server identity for" << http.address().toString()
-                       << "HTTPS port" << http.httpsPort() << "(status" << verified.status << ")";
+                       << "HTTPS port" << verifiedHttpsPort << "(status" << verified.status << ")";
             if (!m_Mdns) {
                 unsigned int portTestResult = 0;
                 if (verified.status == LI_SID_CONNECT_FAILED && m_ComputerManager->m_Prefs->detectNetworkBlocking) {
@@ -1292,7 +1307,7 @@ private:
             if (!existingComputer) {
                 existingComputer = m_ComputerManager->findMatchingLegacyHostLocked(newComputer->legacyUniqueId,
                                                                                    http.address(),
-                                                                                   http.httpsPort(),
+                                                                                   verifiedHttpsPort,
                                                                                    verified.serverId);
             }
 
@@ -1328,6 +1343,15 @@ private:
             NvComputer httpsComputer(http, serverInfo);
             if (httpsComputer.legacyUniqueId != newComputer->legacyUniqueId) {
                 qWarning() << "HTTPS serverinfo uniqueid mismatch:" << httpsComputer.legacyUniqueId << "!=" << newComputer->legacyUniqueId;
+                if (!m_Mdns) {
+                    emit computerAddCompleted(false, false);
+                }
+                return;
+            }
+            if (isCaTrusted && httpsComputer.activeHttpsPort != verifiedHttpsPort) {
+                qWarning() << "HTTPS serverinfo reported unexpected HttpsPort" << httpsComputer.activeHttpsPort
+                           << "for CA-trusted host" << http.address().toString()
+                           << "(expected" << verifiedHttpsPort << ")";
                 if (!m_Mdns) {
                     emit computerAddCompleted(false, false);
                 }
@@ -1397,7 +1421,7 @@ private:
                 if (!existingComputer) {
                     existingComputer = m_ComputerManager->findMatchingLegacyHostLocked(newComputer->legacyUniqueId,
                                                                                        http.address(),
-                                                                                       http.httpsPort(),
+                                                                                       verifiedHttpsPort,
                                                                                        verified.serverId);
                 }
             }
