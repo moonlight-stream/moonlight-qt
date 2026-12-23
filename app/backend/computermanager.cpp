@@ -1,5 +1,6 @@
 #include "computermanager.h"
 #include "boxartmanager.h"
+#include "identitymanager.h"
 #include "nvhttp.h"
 #include "nvpairingmanager.h"
 
@@ -48,8 +49,17 @@ static VerifiedServerIdentity fetchVerifiedServerIdentity(const NvAddress& addre
     VerifiedServerIdentity out;
     PSERVER_IDENTITY rawId = nullptr;
     QByteArray addrUtf8 = address.address().toUtf8();
+    QByteArray clientCertPem = IdentityManager::get()->getCertificate();
+    QByteArray clientKeyPem = IdentityManager::get()->getPrivateKey();
 
-    out.status = LiFetchServerIdentity(addrUtf8.constData(), httpsPort, timeoutMs, &rawId);
+    SERVER_IDENTITY_CONFIG config = {};
+    config.address = addrUtf8.constData();
+    config.httpsPort = httpsPort;
+    config.timeoutMs = timeoutMs;
+    config.clientCertPem = clientCertPem.constData();
+    config.clientKeyPem = clientKeyPem.constData();
+
+    out.status = LiFetchServerIdentity(&config, &rawId);
     QScopedPointer<SERVER_IDENTITY, ServerIdentityDeleter> id(rawId);
 
     if (out.status == LI_SID_OK && id && id->serverId != nullptr) {
