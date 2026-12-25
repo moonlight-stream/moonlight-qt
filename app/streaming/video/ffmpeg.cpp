@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include <h264_stream.h>
+#include <sps_patcher.h>
 
 extern "C" {
 #include <libavutil/mastering_display_metadata.h>
@@ -59,8 +59,6 @@ extern "C" {
 #include "ffmpeg_videosamples.cpp"
 
 #define MAX_DECODER_PASS 2
-
-#define MAX_SPS_EXTRA_SIZE 16
 
 #define FAILED_DECODES_RESET_THRESHOLD 20
 
@@ -234,7 +232,6 @@ FFmpegVideoDecoder::FFmpegVideoDecoder(bool testOnly)
     : m_Pkt(av_packet_alloc()),
       m_VideoDecoderCtx(nullptr),
       m_RequiredPixelFormat(AV_PIX_FMT_NONE),
-      m_DecodeBuffer(1024 * 1024, 0),
       m_HwDecodeCfg(nullptr),
       m_BackendRenderer(nullptr),
       m_FrontendRenderer(nullptr),
@@ -251,6 +248,8 @@ FFmpegVideoDecoder::FFmpegVideoDecoder(bool testOnly)
       m_CurrentTestMode(TestMode::TestFrameOnly),
       m_DecoderThread(nullptr)
 {
+    m_DecodeBuffer.reserve(1024 * 1024);
+
     SDL_zero(m_ActiveWndVideoStats);
     SDL_zero(m_LastWndVideoStats);
     SDL_zero(m_GlobalVideoStats);
@@ -1758,110 +1757,40 @@ bool FFmpegVideoDecoder::initialize(PDECODER_PARAMETERS params)
     return false;
 }
 
-void FFmpegVideoDecoder::writeBuffer(PLENTRY entry, int& offset)
+void FFmpegVideoDecoder::writeBuffer(PLENTRY entry)
 {
+    const char* data = entry->data;
+    int length = entry->length;
+    uint8_t* patchedData = nullptr;
+
     if (m_NeedsSpsFixup && entry->bufferType == BUFFER_TYPE_SPS) {
-        h264_stream_t* stream = h264_new();
-        int nalStart, nalEnd;
-        bool needsFixup;
+        h264_sps_patch_config_t config = {};
 
-        // Find the old SPS NALU
-        if (find_nal_unit((uint8_t*)entry->data, entry->length, &nalStart, &nalEnd) <= 0) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "Failed to find SPS");
-            h264_free(stream);
-            goto WriteUnmodifiedBuffer;
-        }
-
-        // Read the SPS. Pass it through unmodified if we fail to parse it.
-        if (read_nal_unit(stream, (uint8_t*)&entry->data[nalStart], nalEnd - nalStart) < 0) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "Failed to read SPS");
-            h264_free(stream);
-            goto WriteUnmodifiedBuffer;
-        }
-
-        SDL_assert(nalStart == 3 || nalStart == 4); // 3 or 4 byte Annex B start sequence
-        SDL_assert(nalEnd == entry->length);
-
-        // Fixup the SPS to what OS X needs to use hardware acceleration
+        // Fixup the SPS to what OS X needs to use hardware acceleration.
         // This is also critical for decoding latency on the Pi 2.
-        needsFixup = (stream->sps->num_ref_frames != 1 || stream->sps->vui.max_dec_frame_buffering != 1);
-#ifndef QT_DEBUG
-        if (needsFixup)
-#endif
-        {
-            stream->sps->num_ref_frames = 1;
-            stream->sps->vui_parameters_present_flag = 1;
-            stream->sps->vui.max_dec_frame_buffering = 1;
+        config.num_ref_frames = 1;
+        config.flags = H264_SPS_PATCH_FLAG_ADD_OR_PATCH_BITSTREAM_RESTRICTIONS;
 
-            // NVENC doesn't seem to add bitstream restrictions anymore (591.59),
-            // so we need to add them ourselves if not present to ensure that
-            // the max_dec_frame_buffering option actually takes effect.
-            // We use the defaults for everything except max_dec_frame_buffering.
-            if (!stream->sps->vui.bitstream_restriction_flag) {
-                stream->sps->vui.bitstream_restriction_flag = 1;
-                stream->sps->vui.motion_vectors_over_pic_boundaries_flag = 1;
-                stream->sps->vui.max_bytes_per_pic_denom = 2;
-                stream->sps->vui.max_bits_per_mb_denom = 1;
-                stream->sps->vui.log2_max_mv_length_horizontal = 16;
-                stream->sps->vui.log2_max_mv_length_vertical = 16;
-                stream->sps->vui.num_reorder_frames = 0;
-            }
-
-            int initialOffset = offset;
-
-            // Copy the modified NALU data. This clobbers byte 0 and starts NALU data at byte 1.
-            // Since it prepended one extra byte, subtract one from the returned length.
-            //
-            // Pass the SPS through unmodified if the write fails.
-            int writeLength = write_nal_unit(stream, (uint8_t*)&m_DecodeBuffer.data()[initialOffset + nalStart - 1],
-                                             MAX_SPS_EXTRA_SIZE + entry->length - nalStart);
-            if (writeLength < 0) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "Failed to write modified SPS");
-                h264_free(stream);
-                goto WriteUnmodifiedBuffer;
-            }
-
-            offset += writeLength - 1;
-
-            // Copy the NALU prefix over from the original SPS
-            memcpy(&m_DecodeBuffer.data()[initialOffset], entry->data, nalStart);
-            offset += nalStart;
-
-#ifdef QT_DEBUG
-            // If we didn't need a fixup, the SPS should have stayed the exact same
-            if (!needsFixup) {
-                SDL_assert(offset - initialOffset == entry->length);
-                SDL_assert(memcmp(&m_DecodeBuffer.data()[initialOffset], entry->data, entry->length) == 0);
-            }
-            else {
-                // The SPS should never get smaller with a fixup
-                SDL_assert(offset - initialOffset >= entry->length);
-            }
-#endif
+        size_t patchedLength = 0;
+        int err = h264_sps_patch((const uint8_t*)entry->data,
+                                 (size_t)entry->length,
+                                 &config,
+                                 &patchedData,
+                                 &patchedLength);
+        if (err == H264_SPS_PATCH_OK) {
+            data = (const char*)patchedData;
+            length = (int)patchedLength;
         }
-#ifndef QT_DEBUG
         else {
-            // Write the SPS as-is if it required no modification
-            memcpy(&m_DecodeBuffer.data()[offset],
-                   entry->data,
-                   entry->length);
-            offset += entry->length;
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "Failed to patch H.264 SPS: %d",
+                        err);
         }
-#endif
+    }
 
-        h264_free(stream);
-    }
-    else {
-WriteUnmodifiedBuffer:
-        // Write the buffer as-is
-        memcpy(&m_DecodeBuffer.data()[offset],
-               entry->data,
-               entry->length);
-        offset += entry->length;
-    }
+    m_DecodeBuffer.append(data, length);
+
+    h264_sps_patch_free(patchedData);
 }
 
 int FFmpegVideoDecoder::decoderThreadProcThunk(void *context)
@@ -2178,23 +2107,21 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
     m_ActiveWndVideoStats.receivedFrames++;
     m_ActiveWndVideoStats.totalFrames++;
 
-    int requiredBufferSize = du->fullLength;
-    if (du->frameType == FRAME_TYPE_IDR) {
-        // Add some extra space in case we need to do an SPS fixup
-        requiredBufferSize += MAX_SPS_EXTRA_SIZE;
-    }
+    // Reset the decode buffer and reserve enough space for this frame
+    m_DecodeBuffer.resize(0);
+    m_DecodeBuffer.reserve(du->fullLength + AV_INPUT_BUFFER_PADDING_SIZE);
 
-    // Ensure the decoder buffer is large enough
-    m_DecodeBuffer.reserve(requiredBufferSize + AV_INPUT_BUFFER_PADDING_SIZE);
-
-    int offset = 0;
     while (entry != nullptr) {
-        writeBuffer(entry, offset);
+        writeBuffer(entry);
         entry = entry->next;
     }
 
-    m_Pkt->data = reinterpret_cast<uint8_t*>(m_DecodeBuffer.data());
-    m_Pkt->size = offset;
+    m_Pkt->size = (int)m_DecodeBuffer.size();
+
+    // Append zeroed padding bytes at the end of the packet as required by FFmpeg
+    m_DecodeBuffer.append(AV_INPUT_BUFFER_PADDING_SIZE, '\0');
+
+    m_Pkt->data = (uint8_t*)m_DecodeBuffer.data();
 
     if (du->frameType == FRAME_TYPE_IDR) {
         m_Pkt->flags = AV_PKT_FLAG_KEY;

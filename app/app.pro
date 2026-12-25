@@ -518,12 +518,12 @@ else:unix: LIBS += -L$$OUT_PWD/../qmdnsengine/ -lqmdnsengine
 INCLUDEPATH += $$PWD/../qmdnsengine/qmdnsengine/src/include $$PWD/../qmdnsengine
 DEPENDPATH += $$PWD/../qmdnsengine/qmdnsengine/src/include $$PWD/../qmdnsengine
 
-win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../h264bitstream/release/ -lh264bitstream
-else:win32:CONFIG(debug, debug|release): LIBS += -L$$OUT_PWD/../h264bitstream/debug/ -lh264bitstream
-else:unix: LIBS += -L$$OUT_PWD/../h264bitstream/ -lh264bitstream
+win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../mini-sps-patcher/release/ -lmini-sps-patcher
+else:win32:CONFIG(debug, debug|release): LIBS += -L$$OUT_PWD/../mini-sps-patcher/debug/ -lmini-sps-patcher
+else:unix: LIBS += -L$$OUT_PWD/../mini-sps-patcher/ -lmini-sps-patcher
 
-INCLUDEPATH += $$PWD/../h264bitstream
-DEPENDPATH += $$PWD/../h264bitstream
+INCLUDEPATH += $$PWD/../mini-sps-patcher/mini-sps-patcher
+DEPENDPATH += $$PWD/../mini-sps-patcher/mini-sps-patcher
 
 !winrt {
     win32:CONFIG(release, debug|release): LIBS += -L$$OUT_PWD/../AntiHooking/release/ -lAntiHooking

@@ -96,7 +96,7 @@ private:
 
     void reset();
 
-    void writeBuffer(PLENTRY entry, int& offset);
+    void writeBuffer(PLENTRY entry);
 
     static
     enum AVPixelFormat ffGetFormat(AVCodecContext* context,
