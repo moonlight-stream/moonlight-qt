@@ -685,29 +685,31 @@ NvHTTP::openConnection(QUrl url,
         reply = m_Nam->get(request);
     }
     QEventLoop loop;
-
-    // Connect the quit signals
     connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    connect(this, &NvHTTP::cancelRequest, reply, &QNetworkReply::abort);
     connect(QCoreApplication::instance(), &QCoreApplication::aboutToQuit, &loop, &QEventLoop::quit);
 
-    // Enforce a transfer timeout if requested
+    // Only a timer firing should turn an aborted request into a timeout.
+    QString timeoutError;
+    const auto timeout = [reply, &timeoutError](const QString& reason) {
+        if (!reply->isFinished()) {
+            timeoutError = reason;
+            reply->abort();
+        }
+    };
+
     if (timeoutMs) {
-        QTimer::singleShot(timeoutMs, &loop, &QEventLoop::quit);
+        QTimer::singleShot(timeoutMs, &loop, [timeout] {
+            timeout(QStringLiteral("Request timed out"));
+        });
     }
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)
     // Time the request to distinguish a slow response from an unreachable host
     auto* connectTimer = new QTimer(reply);
     connectTimer->setSingleShot(true);
-    connect(connectTimer, &QTimer::timeout, reply, [reply, logLevel, url]() {
-        if (!reply->isFinished()) {
-            if (logLevel >= NvLogLevel::NVLL_ERROR) {
-                qWarning() << "Aborting timed out connection for" << url.toString();
-            }
-
-            reply->setProperty("timeout_reason", "connection_timeout");
-            reply->abort();
-        }
+    connect(connectTimer, &QTimer::timeout, &loop, [timeout] {
+        timeout(QStringLiteral("Connection timed out"));
     });
     connect(reply, &QNetworkReply::requestSent, connectTimer, &QTimer::stop);
     connectTimer->start(REQUEST_TIMEOUT_MS);
@@ -718,12 +720,8 @@ NvHTTP::openConnection(QUrl url,
     }
     loop.exec(QEventLoop::ExcludeUserInputEvents);
 
-    // Abort the request if it timed out
-    if (!reply->isFinished())
-    {
-        if (logLevel >= NvLogLevel::NVLL_ERROR) {
-            qWarning() << "Aborting timed out request for" << url.toString();
-        }
+    // The application may be shutting down.
+    if (!reply->isFinished()) {
         reply->abort();
     }
 
@@ -733,27 +731,15 @@ NvHTTP::openConnection(QUrl url,
 #endif
     disconnect(sslErrorsConnection);
 
-    // Handle error
-    if (reply->error() != QNetworkReply::NoError)
-    {
-        if (logLevel >= NvLogLevel::NVLL_ERROR) {
-            qWarning() << url.path() << "request failed with error:" << reply->error();
+    if (reply->error() != QNetworkReply::NoError) {
+        const auto error = timeoutError.isEmpty() ? reply->error() : QNetworkReply::TimeoutError;
+        if (error != QNetworkReply::OperationCanceledError && logLevel >= NvLogLevel::NVLL_ERROR) {
+            qWarning() << url.path() << "request failed with error:" << error;
         }
 
-        if (reply->error() == QNetworkReply::OperationCanceledError) {
-            QString reason = reply->property("timeout_reason").toString();
-            QtNetworkReplyException exception(QNetworkReply::TimeoutError,
-                                              reason == "connection_timeout" ?
-                                                  "Connection timed out" :
-                                                  "Request timed out");
-            delete reply;
-            throw exception;
-        }
-        else {
-            QtNetworkReplyException exception(reply->error(), reply->errorString());
-            delete reply;
-            throw exception;
-        }
+        QtNetworkReplyException exception(error, timeoutError.isEmpty() ? reply->errorString() : timeoutError);
+        delete reply;
+        throw exception;
     }
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 3, 0)

@@ -87,17 +87,28 @@ static void drainPendingSessionEvents()
 
 void Session::clStageStarting(int stage)
 {
-    // We know this is called on the same thread as LiStartConnection()
-    // which happens to be the main thread, so it's cool to interact
-    // with the GUI in these callbacks.
+    // LiStartConnection() clears its interrupt flag on entry.
+    if (s_ActiveSession->m_ConnectionState == ConnectionState::Aborted) {
+        LiInterruptConnection();
+        return;
+    }
+
     emit s_ActiveSession->stageStarting(QString::fromLocal8Bit(LiGetStageName(stage)));
 }
 
 void Session::clStageFailed(int stage, int errorCode)
 {
+    if (s_ActiveSession->m_ConnectionState == ConnectionState::Aborted) {
+        return;
+    }
+
     // Perform the port test now, while we're on the async connection thread and not blocking the UI.
     unsigned int portFlags = LiGetPortFlagsFromStage(stage);
     s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+
+    if (!s_ActiveSession->finishSetup(ConnectionState::Aborted)) {
+        return;
+    }
 
     char failingPorts[128];
     LiStringifyPortFlags(portFlags, ", ", failingPorts, sizeof(failingPorts));
@@ -600,7 +611,6 @@ Session::Session(QSharedPointer<NvComputer> computer, NvApp& app, StreamingPrefe
       m_MouseEmulationRefCount(0),
       m_FlushingWindowEventsRef(0),
       m_ShouldExit(false),
-      m_AsyncConnectionSuccess(false),
       m_PortTestResults(0),
       m_OpusDecoder(nullptr),
       m_AudioRenderer(nullptr),
@@ -1646,26 +1656,15 @@ void Session::notifyMouseEmulationMode(bool enabled)
     }
 }
 
-class AsyncConnectionStartThread : public QThread
+// A late result must never overwrite a cancellation.
+bool Session::finishSetup(ConnectionState result)
 {
-public:
-    AsyncConnectionStartThread(Session* session) :
-        QThread(nullptr),
-        m_Session(session)
-    {
-        setObjectName("Async Conn Start");
-    }
-
-    void run() override
-    {
-        m_Session->m_AsyncConnectionSuccess = m_Session->startConnectionAsync();
-    }
-
-    Session* m_Session;
-};
+    auto expected = ConnectionState::Connecting;
+    return m_ConnectionState.compare_exchange_strong(expected, result);
+}
 
 // Called in a non-main thread
-bool Session::startConnectionAsync()
+void Session::startConnectionAsync()
 {
     // The UI should have ensured the old game was already quit
     // if we decide to stream a different game.
@@ -1696,9 +1695,16 @@ bool Session::startConnectionAsync()
     }
 
     QString rtspSessionUrl;
+    QString launchError;
 
     try {
         NvHTTP http(m_Computer.data());
+        // Subscribe before checking the state so an early interrupt can't be lost.
+        connect(this, &Session::interruptRequested, &http, &NvHTTP::cancelRequest);
+        if (m_ConnectionState == ConnectionState::Aborted) {
+            return;
+        }
+
         http.startApp(m_Computer->currentGameId != 0 ? "resume" : "launch",
                       m_Computer->isNvidiaServerSoftware,
                       m_App.id, &m_StreamConfig,
@@ -1708,11 +1714,20 @@ bool Session::startConnectionAsync()
                       !m_Preferences->multiController,
                       rtspSessionUrl);
     } catch (const GfeHttpResponseException& e) {
-        emit displayLaunchError(tr("Host returned error: %1").arg(e.toQString()));
-        return false;
+        launchError = tr("Host returned error: %1").arg(e.toQString());
     } catch (const QtNetworkReplyException& e) {
-        emit displayLaunchError(e.toQString());
-        return false;
+        launchError = e.toQString();
+    }
+
+    if (!launchError.isEmpty()) {
+        if (finishSetup(ConnectionState::Aborted)) {
+            emit displayLaunchError(launchError);
+        }
+        return;
+    }
+
+    if (m_ConnectionState == ConnectionState::Aborted) {
+        return;
     }
 
     QByteArray hostnameStr = m_Computer->activeAddress.address().toUtf8();
@@ -1792,17 +1807,17 @@ bool Session::startConnectionAsync()
                                                                          false);
     }
 
+    if (m_ConnectionState == ConnectionState::Aborted) {
+        return;
+    }
+
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
                                 &m_VideoCallbacks, &m_AudioCallbacks,
                                 NULL, 0, NULL, 0);
     if (err != 0) {
-        // We already displayed an error dialog in the stage failure
-        // listener.
-        return false;
+        // Some failures occur before the first stage callback.
+        finishSetup(ConnectionState::Aborted);
     }
-
-    emit connectionStarted();
-    return true;
 }
 
 void Session::flushWindowEvents()
@@ -1846,12 +1861,19 @@ void Session::start()
     // We're now active
     s_ActiveSession = this;
 
+    // The shortcut is available while launch warnings are displayed.
+    if (m_ConnectionState == ConnectionState::Aborted) {
+        dispatchDeferredCleanup();
+        return;
+    }
+
     // Initialize the gamepad code with our preferences
     // NB: m_InputHandler must be initialize before starting the connection.
     m_InputHandler = new SdlInputHandler(*m_Preferences, m_StreamConfig.width, m_StreamConfig.height);
 
     // Kick off the async connection thread then return to the caller to pump the event loop
-    auto thread = new AsyncConnectionStartThread(this);
+    auto thread = QThread::create([this] { startConnectionAsync(); });
+    thread->setObjectName("Async Conn Start");
     QObject::connect(thread, &QThread::finished, this, &Session::exec);
     QObject::connect(thread, &QThread::finished, thread, &QThread::deleteLater);
     thread->start();
@@ -1859,8 +1881,16 @@ void Session::start()
 
 void Session::interrupt()
 {
-    // Stop any connection in progress
+    const auto previous = m_ConnectionState.exchange(ConnectionState::Aborted);
+    if (previous == ConnectionState::Aborted || s_ActiveSession != this) {
+        return;
+    }
+
     LiInterruptConnection();
+    if (previous == ConnectionState::Connecting) {
+        emit interruptRequested();
+        return;
+    }
 
     // Inject a quit event to our SDL event loop
     SDL_Event event;
@@ -1913,15 +1943,15 @@ void Session::dispatchDeferredCleanup()
 
 void Session::exec()
 {
-    // If the connection failed, clean up and abort the connection.
-    if (!m_AsyncConnectionSuccess) {
+    if (!finishSetup(ConnectionState::Streaming)) {
         dispatchDeferredCleanup();
         return;
     }
 
+    emit connectionStarted();
+
     // Pump the Qt event loop one last time before we create our SDL window
-    // This is sometimes necessary for the QML code to process any signals
-    // we've emitted from the async connection thread.
+    // Give Qt a chance to hide the launcher before SDL takes over.
     QCoreApplication::processEvents(QEventLoop::ExcludeUserInputEvents);
     QCoreApplication::sendPostedEvents();
 
