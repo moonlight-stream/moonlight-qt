@@ -672,6 +672,10 @@ NvHTTP::openConnection(QUrl url,
     // Never follow HTTP/HTTPS redirects
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
 
+    // Never store or send HTTP cookies
+    request.setAttribute(QNetworkRequest::CookieLoadControlAttribute, QNetworkRequest::Manual);
+    request.setAttribute(QNetworkRequest::CookieSaveControlAttribute, QNetworkRequest::Manual);
+
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     // Disable HTTP/2 (GFE 3.22 doesn't like it) and Qt 6 enables it by default
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
