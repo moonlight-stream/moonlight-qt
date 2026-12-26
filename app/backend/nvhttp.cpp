@@ -81,6 +81,9 @@ NvHTTP::NvHTTP(NvAddress address, uint16_t httpsPort, QSslCertificate serverCert
     // Never use a proxy server
     QNetworkProxy noProxy(QNetworkProxy::NoProxy);
     m_Nam->setProxy(noProxy);
+
+    // Never follow HTTP/HTTPS redirects
+    m_Nam->setRedirectPolicy(QNetworkRequest::ManualRedirectPolicy);
 }
 
 NvHTTP::NvHTTP(NvComputer* computer, QNetworkAccessManager* nam) :
@@ -106,6 +109,9 @@ NvHTTP::NvHTTP(NvComputer* computer, QNetworkAccessManager* nam) :
     // Never use a proxy server
     QNetworkProxy noProxy(QNetworkProxy::NoProxy);
     m_Nam->setProxy(noProxy);
+
+    // Never follow HTTP/HTTPS redirects
+    m_Nam->setRedirectPolicy(QNetworkRequest::ManualRedirectPolicy);
 }
 
 void NvHTTP::setServerCert(QSslCertificate serverCert)
@@ -658,6 +664,9 @@ NvHTTP::openConnection(QUrl url,
     // Add our client certificate
     request.setSslConfiguration(IdentityManager::get()->getSslConfig());
 
+    // Never follow HTTP/HTTPS redirects
+    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
+
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     // Disable HTTP/2 (GFE 3.22 doesn't like it) and Qt 6 enables it by default
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
@@ -761,6 +770,24 @@ NvHTTP::openConnection(QUrl url,
     // otherwise we could falsely time out a slow response when we connected fine.
     Q_ASSERT(!connectTimer->isActive());
 #endif
+
+    // Reject HTTP/HTTPS redirects explicitly because ManualRedirectPolicy leaves
+    // reply->error() as QNetworkReply::NoError for 3xx responses.
+    QVariant statusCodeAttr = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute);
+    int httpStatusCode = statusCodeAttr.isValid() ? statusCodeAttr.toInt() : 0;
+    if (reply->attribute(QNetworkRequest::RedirectionTargetAttribute).isValid() ||
+        (httpStatusCode >= 300 && httpStatusCode < 400)) {
+        if (logLevel >= NvLogLevel::NVLL_ERROR) {
+            qWarning() << url.path() << "request received unexpected HTTP redirect:" << httpStatusCode;
+        }
+
+        QtNetworkReplyException exception(QNetworkReply::ProtocolFailure,
+                                          httpStatusCode != 0 ?
+                                              QString("Unexpected HTTP redirect (%1)").arg(httpStatusCode) :
+                                              QString("Unexpected HTTP redirect"));
+        delete reply;
+        throw exception;
+    }
 
     // If a self-signed server renewed its certificate using the same keypair,
     // update m_ServerCert so callers (such as NvComputer) persist the new cert.
