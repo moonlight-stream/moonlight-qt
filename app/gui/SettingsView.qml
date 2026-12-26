@@ -716,7 +716,7 @@ Flickable {
                     Button {
                         id: resetBitrateButton
                         text: qsTr("Use Default (%1 Mbps)").arg(slider.defaultBitrateKbps / 1000.0)
-                        visible: StreamingPreferences.bitrateKbps !== slider.defaultBitrateKbps
+                        visible: !StreamingPreferences.autoAdjustBitrate || StreamingPreferences.bitrateKbps !== slider.defaultBitrateKbps
                         onClicked: {
                             StreamingPreferences.bitrateKbps = slider.defaultBitrateKbps
                             StreamingPreferences.autoAdjustBitrate = true
