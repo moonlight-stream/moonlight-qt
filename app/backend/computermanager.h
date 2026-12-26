@@ -240,6 +240,8 @@ public:
 
     void quitRunningApp(QSharedPointer<NvComputer> computer);
 
+    static QMap<QString, QSharedPointer<NvComputer>> loadSavedHosts();
+
     QVector<QSharedPointer<NvComputer>> getComputers();
 
     void deleteHost(QSharedPointer<NvComputer> computer);

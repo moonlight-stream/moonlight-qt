@@ -168,6 +168,7 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
         "Starts Moonlight normally if no arguments are given.\n"
         "\n"
         "Available actions:\n"
+        "  hosts           List saved host addresses without connecting\n"
         "  list            List the available apps on a host\n"
         "  quit            Quit the currently running app\n"
         "  stream          Start streaming an app\n"
@@ -203,6 +204,13 @@ GlobalCommandLineParser::ParseResult GlobalCommandLineParser::parse(const QStrin
                 return PairRequested;
             } else if (action == "list") {
                 return ListRequested;
+            } else if (action == "hosts") {
+                parser.handleHelpAndVersionOptions();
+                parser.handleUnknownOptions();
+                if (posArgs.size() != 1) {
+                    parser.showError("The hosts command takes no arguments");
+                }
+                return HostsRequested;
             }
         }
 

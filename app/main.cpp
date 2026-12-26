@@ -16,6 +16,7 @@
 #include <QAtomicInt>
 #include <QTextStream>
 #include <QThreadPool>
+#include <QTimer>
 #include <QRunnable>
 #include <QDateTime>
 #include <QDir>
@@ -861,6 +862,7 @@ int main(int argc, char *argv[])
     GlobalCommandLineParser parser;
     GlobalCommandLineParser::ParseResult commandLineParserResult = parser.parse(app.arguments());
     switch (commandLineParserResult) {
+    case GlobalCommandLineParser::HostsRequested:
     case GlobalCommandLineParser::ListRequested:
         // Don't log to the console since it will jumble the command output
         s_SuppressVerboseOutput = true;
@@ -1070,6 +1072,21 @@ int main(int argc, char *argv[])
             pairParser.parse(app.arguments());
             auto launcher = new CliPair::Launcher(pairParser.getHost(), pairParser.getPredefinedPin(), &app);
             engine.rootContext()->setContextProperty("launcher", launcher);
+            break;
+        }
+    case GlobalCommandLineParser::HostsRequested:
+        {
+            const auto hosts = ComputerManager::loadSavedHosts();
+            for (const auto& host : hosts) {
+                const auto addresses = host->uniqueAddresses();
+                if (!addresses.isEmpty()) {
+                    const auto& address = addresses.first();
+                    const auto target = address.port() == DEFAULT_HTTP_PORT ? address.address() : address.toString();
+                    fprintf(stdout, "%s\n", qPrintable(target));
+                }
+            }
+            hasGUI = false;
+            QTimer::singleShot(0, &QCoreApplication::quit);
             break;
         }
     case GlobalCommandLineParser::ListRequested:
