@@ -30,6 +30,16 @@
 #define XML_NAME_EQUALS(x, y) ((x) == (u##y))
 #endif
 
+static void configureXmlReader(QXmlStreamReader& xmlReader)
+{
+#if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
+    // Prevent DTD entity expansion bombs while preserving built-in XML entities
+    xmlReader.setEntityExpansionLimit(1);
+#else
+    Q_UNUSED(xmlReader);
+#endif
+}
+
 static QString computeSelfSignedSpkiId(const QSslCertificate& cert)
 {
     struct ServerIdentityDeleter
@@ -351,6 +361,7 @@ QVector<NvDisplayMode>
 NvHTTP::getDisplayModeList(QString serverInfo)
 {
     QXmlStreamReader xmlReader(serverInfo);
+    configureXmlReader(xmlReader);
     QVector<NvDisplayMode> modes;
 
     if (xmlReader.readNextStartElement() && XML_NAME_EQUALS(xmlReader.name(), "root")) {
@@ -409,6 +420,7 @@ NvHTTP::getAppList()
     verifyResponseStatus(appxml);
 
     QXmlStreamReader xmlReader(appxml);
+    configureXmlReader(xmlReader);
     QVector<NvApp> apps;
     if (xmlReader.readNextStartElement() && XML_NAME_EQUALS(xmlReader.name(), "root")) {
         while (xmlReader.readNextStartElement()) {
@@ -472,6 +484,7 @@ void
 NvHTTP::verifyResponseStatus(QString xml)
 {
     QXmlStreamReader xmlReader(xml);
+    configureXmlReader(xmlReader);
 
     while (xmlReader.readNextStartElement())
     {
@@ -534,6 +547,7 @@ NvHTTP::getXmlString(QString xml,
                      QString tagName)
 {
     QXmlStreamReader xmlReader(xml);
+    configureXmlReader(xmlReader);
 
     while (!xmlReader.atEnd())
     {
