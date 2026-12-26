@@ -1781,15 +1781,23 @@ bool Session::startConnectionAsync()
     // If the user has adjusted the bitrate from default, we'll assume they really wanted
     // that value and not second guess them.
     if (m_Preferences->enableYUV444 &&
-        !(m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444) &&
-        m_StreamConfig.bitrate == StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
-                                                                          m_StreamConfig.height,
-                                                                          m_StreamConfig.fps,
-                                                                          true)) {
-        m_StreamConfig.bitrate = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
-                                                                         m_StreamConfig.height,
-                                                                         m_StreamConfig.fps,
-                                                                         false);
+        m_Preferences->autoAdjustBitrate &&
+        !(m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444)) {
+        int defaultYuv444Bitrate = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
+                                                                           m_StreamConfig.height,
+                                                                           m_StreamConfig.fps,
+                                                                           true);
+        int maxSliderBitrate = m_Preferences->unlockBitrate ? 500000 : 150000;
+        int clampedYuv444Bitrate = qBound(500, defaultYuv444Bitrate, maxSliderBitrate);
+
+        if (m_StreamConfig.bitrate == defaultYuv444Bitrate ||
+            m_StreamConfig.bitrate == clampedYuv444Bitrate) {
+            int defaultYuv420Bitrate = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
+                                                                               m_StreamConfig.height,
+                                                                               m_StreamConfig.fps,
+                                                                               false);
+            m_StreamConfig.bitrate = qMin(m_StreamConfig.bitrate, qMax(500, defaultYuv420Bitrate));
+        }
     }
 
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
