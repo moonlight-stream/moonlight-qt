@@ -1,5 +1,7 @@
 #pragma once
 
+#include <atomic>
+
 #include <QMap>
 #include <QSemaphore>
 #include <QQuickWindow>
@@ -97,7 +99,6 @@ class Session : public QObject
 
     friend class SdlInputHandler;
     friend class DeferredSessionCleanupTask;
-    friend class AsyncConnectionStartThread;
 
 public:
     explicit Session(QSharedPointer<NvComputer> computer, NvApp& app, StreamingPreferences *preferences = nullptr);
@@ -128,6 +129,8 @@ public:
     void setShouldExit(bool quitHostApp = false);
 
 signals:
+    void interruptRequested();
+
     void stageStarting(QString stage);
 
     void stageFailed(QString stage, int errorCode, QString failingPorts);
@@ -149,7 +152,9 @@ private:
 
     void dispatchDeferredCleanup();
 
-    bool startConnectionAsync();
+    enum class ConnectionState { Connecting, Streaming, Aborted };
+    void startConnectionAsync();
+    bool finishSetup(ConnectionState result);
 
     bool validateLaunch(SDL_Window* testWindow);
 
@@ -266,7 +271,7 @@ private:
     QStringList m_LaunchWarnings;
     bool m_ShouldExit;
 
-    bool m_AsyncConnectionSuccess;
+    std::atomic<ConnectionState> m_ConnectionState{ConnectionState::Connecting};
     int m_PortTestResults;
 
     int m_ActiveVideoFormat;
