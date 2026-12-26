@@ -21,16 +21,16 @@
   "customManagers": [
     {
       "customType": "regex",
-      "description": "Update prebuilt dependency archive tag in setup-deps scripts",
+      "description": "Update prebuilt dependency archives and SHA256 digests in setup-deps scripts",
       "managerFilePatterns": [
         "setup-deps.py",
         "setup-deps.ps1"
       ],
       "matchStrings": [
-        "(?:TAG|\\$Tag)\\s*=\\s*\"(?<currentValue>v\\d+)\""
+        "https://github\\.com/moonlight-stream/moonlight-qt-deps/releases/download/(?<currentValue>v\\d+)/[^\"\\s]+\"\\s*[,=]\\s*\"(?<currentDigest>[a-f0-9]{64})\""
       ],
       "depNameTemplate": "moonlight-stream/moonlight-qt-deps",
-      "datasourceTemplate": "github-releases",
+      "datasourceTemplate": "github-release-attachments",
       "versioningTemplate": "regex:^v(?<major>\\d+)$"
     },
     {
