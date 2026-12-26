@@ -140,6 +140,30 @@ void NvComputer::sortAppList()
     });
 }
 
+static bool parseHostIpLiteral(const QString& ipStr, QHostAddress& out)
+{
+    QHostAddress parsed;
+    if (!parsed.setAddress(ipStr) || parsed.isNull()) {
+        return false;
+    }
+
+    // Reject interface scope IDs from remote hosts (client-local meaning only)
+    if (!parsed.scopeId().isEmpty()) {
+        return false;
+    }
+
+    if (parsed.isLoopback() ||
+        parsed.isMulticast() ||
+        parsed.isBroadcast() ||
+        parsed.isEqual(QHostAddress::AnyIPv4) ||
+        parsed.isEqual(QHostAddress::AnyIPv6)) {
+        return false;
+    }
+
+    out = parsed;
+    return true;
+}
+
 NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
 {
     this->serverCert = http.serverCert();
@@ -195,9 +219,13 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
                 (uint64_t)mode2.width * mode2.height * mode2.refreshRate;
     });
 
-    // We can get an IPv4 loopback address if we're using the GS IPv6 Forwarder
-    this->localAddress = NvAddress(NvHTTP::getXmlString(serverInfo, "LocalIP"), http.httpPort());
-    if (this->localAddress.address().startsWith("127.")) {
+    // We can get an IPv4 loopback address if we're using the GS IPv6 Forwarder;
+    // require a valid non-loopback/non-multicast/non-broadcast IP literal.
+    QHostAddress parsedLocalIp;
+    if (parseHostIpLiteral(NvHTTP::getXmlString(serverInfo, "LocalIP"), parsedLocalIp)) {
+        this->localAddress = NvAddress(parsedLocalIp, http.httpPort());
+    }
+    else {
         this->localAddress = NvAddress();
     }
 
@@ -213,9 +241,9 @@ NvComputer::NvComputer(NvHTTP& http, QString serverInfo)
         this->externalPort = http.httpPort();
     }
 
-    QString remoteAddress = NvHTTP::getXmlString(serverInfo, "ExternalIP");
-    if (!remoteAddress.isEmpty()) {
-        this->remoteAddress = NvAddress(remoteAddress, this->externalPort);
+    QHostAddress parsedRemoteIp;
+    if (parseHostIpLiteral(NvHTTP::getXmlString(serverInfo, "ExternalIP"), parsedRemoteIp)) {
+        this->remoteAddress = NvAddress(parsedRemoteIp, this->externalPort);
     }
     else {
         this->remoteAddress = NvAddress();
