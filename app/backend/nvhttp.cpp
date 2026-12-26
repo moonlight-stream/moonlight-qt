@@ -661,8 +661,13 @@ NvHTTP::openConnection(QUrl url,
 
     QNetworkRequest request(url);
 
-    // Add our client certificate
-    request.setSslConfiguration(IdentityManager::get()->getSslConfig());
+    // Add our client certificate and disable TLS session resumption so every
+    // HTTPS request performs a full handshake against the current trust policy.
+    QSslConfiguration sslConfig = IdentityManager::get()->getSslConfig();
+    sslConfig.setSslOption(QSsl::SslOptionDisableSessionTickets, true);
+    sslConfig.setSslOption(QSsl::SslOptionDisableSessionSharing, true);
+    sslConfig.setSslOption(QSsl::SslOptionDisableSessionPersistence, true);
+    request.setSslConfiguration(sslConfig);
 
     // Never follow HTTP/HTTPS redirects
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
