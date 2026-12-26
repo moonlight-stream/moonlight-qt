@@ -132,7 +132,7 @@ jobs:
       - name: Build dav1d
         working-directory: deps
         env:
-          DAV1D_VER: 1.5.5
+          DAV1D_VER: 1.6.0
         run: |
           git clone --branch $DAV1D_VER --depth 1 https://github.com/videolan/dav1d.git
           pushd dav1d
