@@ -156,6 +156,7 @@ CenteredGridView {
         Label {
             id: pcNameText
             text: model.name
+            textFormat: Text.PlainText
 
             width: parent.width
             anchors.top: pcIcon.bottom
