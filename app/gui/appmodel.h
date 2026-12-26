@@ -30,6 +30,8 @@ public:
 
     Q_INVOKABLE Session* createSessionForApp(int appId);
 
+    Q_INVOKABLE bool launchAppInNewInstance(int appId);
+
     Q_INVOKABLE int getDirectLaunchAppIndex();
 
     Q_INVOKABLE int getRunningAppId();
