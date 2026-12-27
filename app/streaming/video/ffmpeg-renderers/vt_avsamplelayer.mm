@@ -450,7 +450,9 @@ public:
         }
 
         // Update text contents
-        [m_OverlayTextFields[type] setStringValue: [NSString stringWithUTF8String:Session::get()->getOverlayManager().getOverlayText(type)]];
+        std::string overlayText = Session::get()->getOverlayManager().getOverlayText(type);
+        NSString* nsOverlayText = [NSString stringWithUTF8String:overlayText.c_str()];
+        [m_OverlayTextFields[type] setStringValue:nsOverlayText ? nsOverlayText : @""];
 
         // Unhide if it's enabled
         [m_OverlayTextFields[type] setHidden: !Session::get()->getOverlayManager().isOverlayEnabled(type)];

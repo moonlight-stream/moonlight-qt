@@ -2077,10 +2077,11 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
             addVideoStats(m_LastWndVideoStats, lastTwoWndStats);
             addVideoStats(m_ActiveWndVideoStats, lastTwoWndStats);
 
+            char overlayText[1024];
             stringifyVideoStats(lastTwoWndStats,
-                                Session::get()->getOverlayManager().getOverlayText(Overlay::OverlayDebug),
-                                Session::get()->getOverlayManager().getOverlayMaxTextLength());
-            Session::get()->getOverlayManager().setOverlayTextUpdated(Overlay::OverlayDebug);
+                                overlayText,
+                                sizeof(overlayText));
+            Session::get()->getOverlayManager().updateOverlayText(Overlay::OverlayDebug, overlayText);
         }
 
         // Accumulate these values into the global stats
