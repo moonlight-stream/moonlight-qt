@@ -224,7 +224,7 @@ void EGLRenderer::renderOverlay(Overlay::OverlayType type, int viewportWidth, in
     if (type == Overlay::OverlayStatusUpdate) {
         // Bottom Left
         m_OverlayRects[type].x = 0;
-        m_OverlayRects[type].y = 0;
+        m_OverlayRects[type].y = SDL_min(0, viewportHeight - m_OverlayRects[type].h);
     }
     else if (type == Overlay::OverlayDebug) {
         // Top left

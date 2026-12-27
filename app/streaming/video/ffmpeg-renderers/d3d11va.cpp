@@ -884,12 +884,11 @@ void D3D11VARenderer::renderOverlay(Overlay::OverlayType type)
     ComPtr<ID3D11ShaderResourceView> overlayTextureResourceView = m_OverlayTextureResourceViews[type];
     SDL_AtomicUnlock(&m_OverlayLock);
 
-    if (!overlayTexture) {
+    if (!overlayTexture || !overlayVertexBuffer) {
         return;
     }
 
-    // If there was a texture, there must also be a vertex buffer and SRV
-    SDL_assert(overlayVertexBuffer);
+    // If there was a texture, there must also be an SRV
     SDL_assert(overlayTextureResourceView);
 
     // Bind vertex buffer
@@ -1224,17 +1223,27 @@ void D3D11VARenderer::notifyOverlayUpdated(Overlay::OverlayType type)
 
 bool D3D11VARenderer::createOverlayVertexBuffer(Overlay::OverlayType type, int width, int height, ComPtr<ID3D11Buffer>& newVertexBuffer)
 {
+    if (m_DisplayWidth <= 0 || m_DisplayHeight <= 0) {
+        newVertexBuffer.Reset();
+        return false;
+    }
+
     SDL_FRect renderRect = {};
 
     if (type == Overlay::OverlayStatusUpdate) {
         // Bottom Left
         renderRect.x = 0;
-        renderRect.y = 0;
+        renderRect.y = SDL_min(0, m_DisplayHeight - height);
     }
     else if (type == Overlay::OverlayDebug) {
         // Top left
         renderRect.x = 0;
         renderRect.y = m_DisplayHeight - height;
+    }
+    else {
+        SDL_assert(false);
+        newVertexBuffer.Reset();
+        return false;
     }
 
     renderRect.w = width;

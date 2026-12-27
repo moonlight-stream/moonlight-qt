@@ -621,12 +621,17 @@ public:
                 if (i == Overlay::OverlayStatusUpdate) {
                     // Bottom Left
                     renderRect.x = 0;
-                    renderRect.y = 0;
+                    renderRect.y = SDL_min(0, m_LastDrawableHeight - (int)overlayTexture.height);
                 }
                 else if (i == Overlay::OverlayDebug) {
                     // Top left
                     renderRect.x = 0;
-                    renderRect.y = m_LastDrawableHeight - overlayTexture.height;
+                    renderRect.y = m_LastDrawableHeight - (int)overlayTexture.height;
+                }
+                else {
+                    SDL_assert(false);
+                    [overlayTexture release];
+                    continue;
                 }
 
                 renderRect.w = overlayTexture.width;

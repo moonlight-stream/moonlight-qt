@@ -775,6 +775,12 @@ void VAAPIRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
             overlayRect.x = 0;
             overlayRect.y = 0;
         }
+        else {
+            SDL_assert(false);
+            SDL_FreeSurface(newSurface);
+            vaDestroyImage(vaDeviceContext->display, newImage.image_id);
+            return;
+        }
 
         overlayRect.w = newSurface->w;
         overlayRect.h = newSurface->h;
@@ -858,14 +864,20 @@ VAAPIRenderer::renderFrame(AVFrame* frame)
                 continue;
             }
 
+            SDL_Rect frameRect = { 0, 0, frame->width, frame->height };
             SDL_Rect overlayRect = m_OverlayRect[type];
 
-            // Negative values are relative to the other side of the window
+            // Negative values are relative to the other side of the video surface
             if (overlayRect.x < 0) {
-                overlayRect.x += windowWidth;
+                overlayRect.x = SDL_max(overlayRect.x + frame->width, 0);
             }
             if (overlayRect.y < 0) {
-                overlayRect.y += windowHeight;
+                overlayRect.y = SDL_max(overlayRect.y + frame->height, 0);
+            }
+
+            // Clamp the overlay to the video surface bounds so we crop 1:1
+            if (!SDL_IntersectRect(&overlayRect, &frameRect, &overlayRect)) {
+                continue;
             }
 
             status = vaAssociateSubpicture(vaDeviceContext->display,
@@ -874,8 +886,8 @@ VAAPIRenderer::renderFrame(AVFrame* frame)
                                            1,
                                            0,
                                            0,
-                                           m_OverlayImage[type].width,
-                                           m_OverlayImage[type].height,
+                                           overlayRect.w,
+                                           overlayRect.h,
                                            overlayRect.x,
                                            overlayRect.y,
                                            overlayRect.w,
