@@ -777,6 +777,11 @@ bool D3D11VARenderer::prepareDecoderContextInGetFormat(AVCodecContext *context, 
 
 void D3D11VARenderer::renderFrame(AVFrame* frame)
 {
+    // Skip rendering if swapchain recreation left us without a render target
+    if (!m_RenderTargetView) {
+        return;
+    }
+
     // Skip frames from a superseded decoder texture pool
     if (!frame->hw_frames_ctx || (ID3D11Texture2D*)frame->data[0] != m_DecodeTextureArray.Get()) {
         return;
@@ -1311,6 +1316,10 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
     }
 
     if (stateInfo->stateChangeFlags & WINDOW_STATE_CHANGE_SIZE) {
+        if (stateInfo->width <= 0 || stateInfo->height <= 0) {
+            return false;
+        }
+
         // Resize our swapchain and reconstruct size-dependent resources
 
         DXGI_SWAP_CHAIN_DESC1 swapchainDesc;
