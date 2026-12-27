@@ -451,22 +451,28 @@ ReadbackRetry:
 #ifdef HAVE_CUDA
         if (frame->format == AV_PIX_FMT_CUDA) {
             SDL_assert(m_CudaGLHelper == nullptr);
-            m_CudaGLHelper = new CUDAGLInteropHelper(((AVHWFramesContext*)frame->hw_frames_ctx->data)->device_ctx);
 
-            SDL_GL_BindTexture(m_Texture, nullptr, nullptr);
-            if (!m_CudaGLHelper->registerBoundTextures()) {
-                // If we can't register textures, fall back to normal read-back rendering
-                delete m_CudaGLHelper;
-                m_CudaGLHelper = nullptr;
+            if (SDL_GL_BindTexture(m_Texture, nullptr, nullptr) == 0) {
+                m_CudaGLHelper = new CUDAGLInteropHelper(((AVHWFramesContext*)frame->hw_frames_ctx->data)->device_ctx);
+                if (!m_CudaGLHelper->registerBoundTextures()) {
+                    // If we can't register textures, fall back to normal read-back rendering
+                    delete m_CudaGLHelper;
+                    m_CudaGLHelper = nullptr;
+                }
+                SDL_GL_UnbindTexture(m_Texture);
             }
-            SDL_GL_UnbindTexture(m_Texture);
         }
 #endif
     }
 
     if (frame->format == AV_PIX_FMT_CUDA) {
 #ifdef HAVE_CUDA
-        if (m_CudaGLHelper == nullptr || !m_CudaGLHelper->copyCudaFrameToTextures(frame)) {
+        if (m_CudaGLHelper == nullptr) {
+            goto ReadbackRetry;
+        }
+        else if (!m_CudaGLHelper->copyCudaFrameToTextures(frame)) {
+            delete m_CudaGLHelper;
+            m_CudaGLHelper = nullptr;
             goto ReadbackRetry;
         }
 #else
