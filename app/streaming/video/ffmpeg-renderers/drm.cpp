@@ -176,10 +176,6 @@ DrmRenderer::~DrmRenderer()
     SDL_assert(!m_DrmStateModified);
 
     for (int i = 0; i < k_SwFrameCount; i++) {
-        if (m_SwFrame[i].primeFd) {
-            close(m_SwFrame[i].primeFd);
-        }
-
         if (m_SwFrame[i].mapping) {
             munmap(m_SwFrame[i].mapping, m_SwFrame[i].size);
         }
@@ -1115,7 +1111,7 @@ void DrmRenderer::setHdrMode(bool enabled)
     }
 }
 
-bool DrmRenderer::mapSoftwareFrame(AVFrame *frame, AVDRMFrameDescriptor *mappedFrame)
+bool DrmRenderer::mapSoftwareFrame(AVFrame *frame, AVDRMFrameDescriptor *mappedFrame, uint32_t *gemHandle)
 {
     bool ret = false;
     bool freeFrame;
@@ -1153,11 +1149,6 @@ bool DrmRenderer::mapSoftwareFrame(AVFrame *frame, AVDRMFrameDescriptor *mappedF
     if (frame->width != drmFrame->width ||
         frame->height != drmFrame->height ||
         drmFormatTuple->second != drmFrame->format) {
-
-        if (drmFrame->primeFd) {
-            close(drmFrame->primeFd);
-            drmFrame->primeFd = 0;
-        }
 
         if (drmFrame->mapping) {
             munmap(drmFrame->mapping, drmFrame->size);
@@ -1212,17 +1203,6 @@ bool DrmRenderer::mapSoftwareFrame(AVFrame *frame, AVDRMFrameDescriptor *mappedF
         goto Exit;
     }
 
-    // Convert this buffer handle to a FD if needed
-    if (!drmFrame->primeFd) {
-        int err = drmPrimeHandleToFD(m_DrmFd, drmFrame->handle, O_CLOEXEC, &drmFrame->primeFd);
-        if (err < 0) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "drmPrimeHandleToFD() failed: %d",
-                         errno);
-            goto Exit;
-        }
-    }
-
     {
         // Construct the AVDRMFrameDescriptor and copy our frame data into the dumb buffer
         SDL_zerop(mappedFrame);
@@ -1230,8 +1210,9 @@ bool DrmRenderer::mapSoftwareFrame(AVFrame *frame, AVDRMFrameDescriptor *mappedF
         // We use a single dumb buffer for semi/fully planar formats because some DRM
         // drivers (i915, at least) don't support multi-buffer FBs.
         mappedFrame->nb_objects = 1;
-        mappedFrame->objects[0].fd = drmFrame->primeFd;
+        mappedFrame->objects[0].fd = -1;
         mappedFrame->objects[0].size = drmFrame->size;
+        *gemHandle = drmFrame->handle;
 
         // We use DRM_FORMAT_MOD_INVALID because we don't want modifiers to be passed
         // in drmModeAddFB2WithModifiers() when creating an FB for a dumb buffer.
@@ -1680,6 +1661,7 @@ bool DrmRenderer::addFbForFrame(AVFrame *frame, uint32_t* newFbId, bool testMode
 {
     AVDRMFrameDescriptor mappedFrame;
     AVDRMFrameDescriptor* drmFrame;
+    uint32_t swFrameHandle = 0;
     int err;
 
     // If we don't have a DRM PRIME frame here, we'll need to map into one
@@ -1692,7 +1674,7 @@ bool DrmRenderer::addFbForFrame(AVFrame *frame, uint32_t* newFbId, bool testMode
         }
         else {
             // Otherwise, we'll map it to a software format and use dumb buffers
-            if (!mapSoftwareFrame(frame, &mappedFrame)) {
+            if (!mapSoftwareFrame(frame, &mappedFrame, &swFrameHandle)) {
                 return false;
             }
         }
@@ -1804,20 +1786,26 @@ bool DrmRenderer::addFbForFrame(AVFrame *frame, uint32_t* newFbId, bool testMode
     for (int i = 0; i < layer.nb_planes; i++) {
         const auto &object = drmFrame->objects[layer.planes[i].object_index];
 
-        err = drmPrimeFDToHandle(m_DrmFd, object.fd, &handles[i]);
-        if (err < 0) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "drmPrimeFDToHandle() failed: %d",
-                         errno);
-            for (uint32_t handle : handleSet) {
-                drmCloseBufferHandle(m_DrmFd, handle);
-            }
-            return false;
+        if (swFrameHandle != 0) {
+            // Software-mapped dumb buffers already have an owned GEM handle on m_DrmFd
+            handles[i] = swFrameHandle;
         }
+        else {
+            err = drmPrimeFDToHandle(m_DrmFd, object.fd, &handles[i]);
+            if (err < 0) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "drmPrimeFDToHandle() failed: %d",
+                             errno);
+                for (uint32_t handle : handleSet) {
+                    drmCloseBufferHandle(m_DrmFd, handle);
+                }
+                return false;
+            }
 
-        // Handles aren't unique for calls with the same FD, so we need to
-        // keep track of only the unique handles to avoid double-closing.
-        handleSet.emplace(handles[i]);
+            // Handles aren't unique for calls with the same FD, so we need to
+            // keep track of only the unique handles to avoid double-closing.
+            handleSet.emplace(handles[i]);
+        }
 
         pitches[i] = layer.planes[i].pitch;
         offsets[i] = layer.planes[i].offset;

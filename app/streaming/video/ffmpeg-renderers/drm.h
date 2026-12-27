@@ -790,7 +790,7 @@ public:
 private:
     const char* getDrmColorEncodingValue(AVFrame* frame);
     const char* getDrmColorRangeValue(AVFrame* frame);
-    bool mapSoftwareFrame(AVFrame* frame, AVDRMFrameDescriptor* mappedFrame);
+    bool mapSoftwareFrame(AVFrame* frame, AVDRMFrameDescriptor* mappedFrame, uint32_t* gemHandle);
     bool addFbForFrame(AVFrame* frame, uint32_t* newFbId, bool testMode);
     bool uploadSurfaceToFb(SDL_Surface *surface, uint32_t* handle, uint32_t* fbId);
     bool mapDumbBuffer(uint32_t handle, size_t size, void** mapping);
@@ -840,7 +840,6 @@ private:
         uint32_t pitch;
         uint64_t size;
         uint8_t* mapping;
-        int primeFd;
     } m_SwFrame[k_SwFrameCount];
 
 #ifdef HAVE_EGL
