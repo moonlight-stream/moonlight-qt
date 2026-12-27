@@ -692,7 +692,8 @@ void VAAPIRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
 
     // Destroy the old image and subpicture
     // NB: The mutex ensures the overlay is not currently being read for rendering.
-    // NB 2: It is safe to unlock here because this thread is the only surface producer.
+    // NB 2: renderFrame() may restore the previous handles after vaPutSurface() while we
+    // are unlocked, so we must also check for and free any replaced handles below.
     SDL_LockMutex(m_OverlayMutex);
     VAImageID oldImageId = m_OverlayImage[type].image_id;
     SDL_zero(m_OverlayImage[type]);
@@ -799,10 +800,29 @@ void VAAPIRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
         }
 
         SDL_LockMutex(m_OverlayMutex);
+        oldImageId = m_OverlayImage[type].image_id;
+        oldSubpictureId = m_OverlaySubpicture[type];
         m_OverlayImage[type] = newImage;
         m_OverlaySubpicture[type] = newSubpicture;
         m_OverlayRect[type] = overlayRect;
         SDL_UnlockMutex(m_OverlayMutex);
+
+        if (oldSubpictureId != 0) {
+            status = vaDestroySubpicture(vaDeviceContext->display, oldSubpictureId);
+            if (status != VA_STATUS_SUCCESS) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "vaDestroySubpicture() failed: %d",
+                             status);
+            }
+        }
+        if (oldImageId != 0) {
+            status = vaDestroyImage(vaDeviceContext->display, oldImageId);
+            if (status != VA_STATUS_SUCCESS) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "vaDestroyImage() failed: %d",
+                             status);
+            }
+        }
     }
 }
 
@@ -942,8 +962,11 @@ VAAPIRenderer::renderFrame(AVFrame* frame)
                              status);
             }
 
-            // If a new subpicture was populated while we were unlocked, free the old one we took ownership of
-            if (m_OverlaySubpicture[type] != 0) {
+            bool overlayEnabled = Session::get()->getOverlayManager().isOverlayEnabled((Overlay::OverlayType)type);
+
+            // If a new subpicture was populated or the overlay was disabled while we were
+            // unlocked, free the old one we took ownership of.
+            if (m_OverlaySubpicture[type] != 0 || !overlayEnabled) {
                 status = vaDestroySubpicture(vaDeviceContext->display, associatedOverlaySubpictures[type]);
                 if (status != VA_STATUS_SUCCESS) {
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
@@ -956,8 +979,9 @@ VAAPIRenderer::renderFrame(AVFrame* frame)
                 m_OverlaySubpicture[type] = associatedOverlaySubpictures[type];
             }
 
-            // If a new image was populated while we were unlocked, free the one old we took ownership of
-            if (m_OverlayImage[type].image_id != 0) {
+            // If a new image was populated or the overlay was disabled while we were
+            // unlocked, free the old one we took ownership of.
+            if (m_OverlayImage[type].image_id != 0 || !overlayEnabled) {
                 status = vaDestroyImage(vaDeviceContext->display, associatedOverlayImages[type].image_id);
                 if (status != VA_STATUS_SUCCESS) {
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
