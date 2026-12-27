@@ -375,6 +375,13 @@ void DrmRenderer::prepareToRender()
         m_PropSetter.disablePlane(plane.second);
     }
 
+    // Disable overlay planes until an overlay is actually displayed
+    for (auto &overlay : m_OverlayPlanes) {
+        if (overlay.isValid()) {
+            m_PropSetter.disablePlane(overlay);
+        }
+    }
+
     // Enter overlay composition mode if we don't have enough planes to display all the
     // possible overlays we might need, but we have at least one available
     if (m_OverlayPlanes[0].isValid() && !m_OverlayPlanes[Overlay::OverlayMax - 1].isValid()) {
