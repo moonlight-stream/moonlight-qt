@@ -844,6 +844,23 @@ Flickable {
                 }
 
                 CheckBox {
+                    id: pauseVideoOnFocusLossCheck
+                    width: parent.width
+                    text: qsTr("Pause video decoding when Moonlight is not the active window")
+                    font.pointSize: 12
+                    visible: SystemProperties.hasDesktopEnvironment
+                    checked: StreamingPreferences.pauseVideoOnFocusLoss
+                    onCheckedChanged: {
+                        StreamingPreferences.pauseVideoOnFocusLoss = checked
+                    }
+
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 5000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Pauses video decoding after half a second in the background. The host continues to send video.")
+                }
+
+                CheckBox {
                     id: enableHdr
                     width: parent.width
                     text: qsTr("Enable HDR")

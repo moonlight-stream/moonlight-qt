@@ -2099,8 +2099,18 @@ void Session::exec()
 
     // Hijack this thread to be the SDL main thread. We have to do this
     // because we want to suspend all Qt processing until the stream is over.
+    bool videoInBackground = false;
     SDL_Event event;
     for (;;) {
+        // A window that starts in the background may never receive FOCUS_LOST.
+        if (m_Preferences->pauseVideoOnFocusLoss) {
+            const bool unfocused = SDL_GetKeyboardFocus() != m_Window;
+            if (unfocused != videoInBackground) {
+                videoInBackground = unfocused;
+                m_VideoSuspendAtUs = unfocused ? LiGetMicroseconds() + 500000 : 0;
+            }
+        }
+
 #if SDL_VERSION_ATLEAST(2, 0, 18) && !defined(STEAM_LINK)
         // SDL 2.0.18 has a proper wait event implementation that uses platform
         // support to block on events rather than polling on Windows, macOS, X11,

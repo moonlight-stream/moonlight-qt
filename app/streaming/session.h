@@ -4,6 +4,8 @@
 #include <QSemaphore>
 #include <QQuickWindow>
 
+#include <atomic>
+
 #include <Limelight.h>
 #include <opus_multistream.h>
 #include "backend/nvcomputer.h"
@@ -116,6 +118,12 @@ public:
     static Session* get()
     {
         return s_ActiveSession;
+    }
+
+    bool isVideoSuspended() const
+    {
+        const auto deadline = m_VideoSuspendAtUs.load();
+        return deadline != 0 && LiGetMicroseconds() >= deadline;
     }
 
     Overlay::OverlayManager& getOverlayManager()
@@ -257,6 +265,7 @@ private:
     SDL_mutex* m_DecoderLock;
     bool m_AudioMuted;
     Uint32 m_FullScreenFlag;
+    std::atomic<uint64_t> m_VideoSuspendAtUs{0};
     QQuickWindow* m_QtWindow;
     bool m_UnexpectedTermination;
     int m_TerminationErrorCode;

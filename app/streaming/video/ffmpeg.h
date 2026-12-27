@@ -125,6 +125,7 @@ private:
     int m_FramesOut;
 
     int m_LastFrameNumber;
+    bool m_SkippedVideoFrames = false;
     int m_StreamFps;
     int m_OriginalVideoWidth;
     int m_OriginalVideoHeight;
