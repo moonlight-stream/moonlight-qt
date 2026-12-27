@@ -105,7 +105,16 @@ bool MetalVulkanTextureFactory::mapVideoToolboxToPlacebo(const AVFrame *frame, p
     releaseCompletedTextures();
 
     CVPixelBufferRef pixBuf = (CVPixelBufferRef)(frame->data[3]);
+    SDL_assert(pixBuf);
+
     size_t planes = CVPixelBufferGetPlaneCount(pixBuf);
+    if (planes != 2) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "Unsupported VideoToolbox plane count %zu for pixel format: %x",
+                     planes,
+                     CVPixelBufferGetPixelFormatType(pixBuf));
+        return false;
+    }
 
     // Map the AVFrame metadata into the pl_frame
     pl_frame_from_avframe(mappedFrame, frame);
