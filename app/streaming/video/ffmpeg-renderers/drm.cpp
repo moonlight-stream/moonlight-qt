@@ -1607,6 +1607,11 @@ void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
 
         // Try to let the display controller composite for us
         if (!m_OverlayCompositionSurface) {
+            if (!m_OverlayPlanes[type].isValid()) {
+                SDL_FreeSurface(newSurface);
+                return;
+            }
+
             if (!uploadSurfaceToFb(newSurface, &dumbBuffer, &fbId)) {
                 SDL_FreeSurface(newSurface);
                 return;
@@ -1635,6 +1640,11 @@ void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
                     struct drm_mode_destroy_dumb destroyBuf = {};
                     destroyBuf.handle = dumbBuffer;
                     drmIoctl(m_DrmFd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroyBuf);
+
+                    if (!m_OverlayCompositionSurface) {
+                        SDL_FreeSurface(newSurface);
+                        return;
+                    }
                 }
             }
         }
@@ -1647,8 +1657,7 @@ void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
             // Otherwise queue the plane flip with the new FB
             //
             // NB: This takes ownership of the FB and dumb buffer, even on failure
-            m_PropSetter.flipPlane(m_OverlayCompositionSurface ? m_OverlayPlanes[0] : m_OverlayPlanes[type],
-                                   fbId, dumbBuffer);
+            m_PropSetter.flipPlane(m_OverlayPlanes[type], fbId, dumbBuffer);
         }
 
         memcpy(&m_OverlayRects[type], &overlayRect, sizeof(overlayRect));
