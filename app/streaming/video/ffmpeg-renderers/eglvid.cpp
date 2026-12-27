@@ -371,6 +371,8 @@ bool EGLRenderer::compileShaders() {
 
     m_OverlayShaderProgram = compileShader("egl.vert", "egl_overlay.frag");
     if (!m_OverlayShaderProgram) {
+        glDeleteProgram(m_ShaderProgram);
+        m_ShaderProgram = 0;
         return false;
     }
 
