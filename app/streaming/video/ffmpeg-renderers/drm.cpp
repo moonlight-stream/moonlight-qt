@@ -1405,19 +1405,23 @@ void DrmRenderer::enterOverlayCompositionMode()
         goto Fail;
     }
 
-    // Configure the overlay plane to cover the entire display
-    m_PropSetter.configurePlane(m_OverlayPlanes[0], m_Crtc.objectId(),
-                                0, 0, m_OutputRect.w, m_OutputRect.h,
-                                0, 0,
-                                m_OutputRect.w << 16,
-                                m_OutputRect.h << 16);
+    {
+        auto txLock = m_PropSetter.lockTransaction();
 
-    // Flip the surface onto the overlay
-    //
-    // NB: This will take ownership of both the FB and the dumb buffer,
-    // but it won't free them until we stop streaming since we don't
-    // flip this plane anymore after this.
-    m_PropSetter.flipPlane(m_OverlayPlanes[0], fbId, createBuf.handle);
+        // Configure the overlay plane to cover the entire display
+        m_PropSetter.configurePlane(m_OverlayPlanes[0], m_Crtc.objectId(),
+                                    0, 0, m_OutputRect.w, m_OutputRect.h,
+                                    0, 0,
+                                    m_OutputRect.w << 16,
+                                    m_OutputRect.h << 16);
+
+        // Flip the surface onto the overlay
+        //
+        // NB: This will take ownership of both the FB and the dumb buffer,
+        // but it won't free them until we stop streaming since we don't
+        // flip this plane anymore after this.
+        m_PropSetter.flipPlane(m_OverlayPlanes[0], fbId, createBuf.handle);
+    }
 
     // Create an SDL surface that wraps our dumb buffer mapping
     m_OverlayCompositionSurface = SDL_CreateRGBSurfaceWithFormatFrom(mapping,
@@ -1609,6 +1613,8 @@ void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
                 return;
             }
 
+            auto txLock = m_PropSetter.lockTransaction();
+
             // If we changed our overlay rect, we need to reconfigure the plane
             if (memcmp(&m_OverlayRects[type], &overlayRect, sizeof(overlayRect)) != 0) {
                 if (m_PropSetter.testPlane(m_OverlayPlanes[type], m_Crtc.objectId(), fbId,
@@ -1623,6 +1629,8 @@ void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
                                                 newSurface->h << 16);
                 }
                 else {
+                    txLock.unlock();
+
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "Switching to overlay composition mode after commit failure");
                     enterOverlayCompositionMode();
@@ -1639,17 +1647,18 @@ void DrmRenderer::notifyOverlayUpdated(Overlay::OverlayType type)
                     }
                 }
             }
+
+            if (!m_OverlayCompositionSurface) {
+                // Queue the plane flip with the new FB
+                //
+                // NB: This takes ownership of the FB and dumb buffer, even on failure
+                m_PropSetter.flipPlane(m_OverlayPlanes[type], fbId, dumbBuffer);
+            }
         }
 
         // If we're in overlay composition mode, blit this overlay into the composition surface
         if (m_OverlayCompositionSurface) {
             blitOverlayToCompositionSurface(type, newSurface, &overlayRect);
-        }
-        else {
-            // Otherwise queue the plane flip with the new FB
-            //
-            // NB: This takes ownership of the FB and dumb buffer, even on failure
-            m_PropSetter.flipPlane(m_OverlayPlanes[type], fbId, dumbBuffer);
         }
 
         memcpy(&m_OverlayRects[type], &overlayRect, sizeof(overlayRect));
@@ -1949,69 +1958,73 @@ void DrmRenderer::renderFrame(AVFrame* frame)
         return;
     }
 
-    if (hasFrameFormatChanged(frame)) {
-        SDL_Rect src, dst;
-        src.x = src.y = 0;
-        src.w = frame->width;
-        src.h = frame->height;
-        dst = m_OutputRect;
+    {
+        auto txLock = m_PropSetter.lockTransaction();
 
-        StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
+        if (hasFrameFormatChanged(frame)) {
+            SDL_Rect src, dst;
+            src.x = src.y = 0;
+            src.w = frame->width;
+            src.h = frame->height;
+            dst = m_OutputRect;
 
-        // Set the video plane size and location
-        m_PropSetter.configurePlane(m_VideoPlane, m_Crtc.objectId(),
-                                    dst.x, dst.y,
-                                    dst.w, dst.h,
-                                    0, 0,
-                                    frame->width << 16,
-                                    frame->height << 16);
+            StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
 
-        // Set COLOR_RANGE property for the plane
-        if (auto prop = m_VideoPlane.property("COLOR_RANGE")) {
-            const char* desiredValue = getDrmColorRangeValue(frame);
+            // Set the video plane size and location
+            m_PropSetter.configurePlane(m_VideoPlane, m_Crtc.objectId(),
+                                        dst.x, dst.y,
+                                        dst.w, dst.h,
+                                        0, 0,
+                                        frame->width << 16,
+                                        frame->height << 16);
 
-            if (prop->containsValue(desiredValue)) {
-                m_PropSetter.set(*prop, desiredValue);
+            // Set COLOR_RANGE property for the plane
+            if (auto prop = m_VideoPlane.property("COLOR_RANGE")) {
+                const char* desiredValue = getDrmColorRangeValue(frame);
+
+                if (prop->containsValue(desiredValue)) {
+                    m_PropSetter.set(*prop, desiredValue);
+                }
+                else {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "Unable to find matching COLOR_RANGE value for '%s'. Colors may be inaccurate!",
+                                desiredValue);
+                }
             }
             else {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "Unable to find matching COLOR_RANGE value for '%s'. Colors may be inaccurate!",
-                            desiredValue);
+                            "COLOR_RANGE property does not exist on video plane. Colors may be inaccurate!");
             }
-        }
-        else {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "COLOR_RANGE property does not exist on video plane. Colors may be inaccurate!");
-        }
 
 
-        // Set COLOR_ENCODING property for the plane
-        if (auto prop = m_VideoPlane.property("COLOR_ENCODING")) {
-            const char* desiredValue = getDrmColorEncodingValue(frame);
+            // Set COLOR_ENCODING property for the plane
+            if (auto prop = m_VideoPlane.property("COLOR_ENCODING")) {
+                const char* desiredValue = getDrmColorEncodingValue(frame);
 
-            if (prop->containsValue(desiredValue)) {
-                m_PropSetter.set(*prop, desiredValue);
+                if (prop->containsValue(desiredValue)) {
+                    m_PropSetter.set(*prop, desiredValue);
+                }
+                else {
+                    SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                                "Unable to find matching COLOR_ENCODING value for '%s'. Colors may be inaccurate!",
+                                desiredValue);
+                }
             }
             else {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "Unable to find matching COLOR_ENCODING value for '%s'. Colors may be inaccurate!",
-                            desiredValue);
+                            "COLOR_ENCODING property does not exist on video plane. Colors may be inaccurate!");
             }
         }
-        else {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "COLOR_ENCODING property does not exist on video plane. Colors may be inaccurate!");
-        }
+
+        // Update the video plane
+        //
+        // NB: This takes ownership of fbId, even on failure
+        //
+        // NB2: Pacer references the AVFrame (which also references the AVBuffers backing the frame
+        // and the opaque_ref which may store our DRM-PRIME mapping) for frames backed by DMA-BUFs in
+        // order to keep those from being reused by the decoder while they're still being scanned out.
+        m_PropSetter.flipPlane(m_VideoPlane, fbId, 0);
     }
-
-    // Update the video plane
-    //
-    // NB: This takes ownership of fbId, even on failure
-    //
-    // NB2: Pacer references the AVFrame (which also references the AVBuffers backing the frame
-    // and the opaque_ref which may store our DRM-PRIME mapping) for frames backed by DMA-BUFs in
-    // order to keep those from being reused by the decoder while they're still being scanned out.
-    m_PropSetter.flipPlane(m_VideoPlane, fbId, 0);
 
     // Apply pending atomic transaction (if in atomic mode)
     m_PropSetter.apply();
