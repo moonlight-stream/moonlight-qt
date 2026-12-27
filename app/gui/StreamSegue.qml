@@ -1,4 +1,4 @@
-import QtQuick 2.0
+import QtQuick 2.9
 import QtQuick.Controls 2.2
 import QtQuick.Window 2.2
 
@@ -13,6 +13,18 @@ Item {
                                            qsTr("Starting %1...").arg(appName)
     property bool isResume : false
     property bool quitAfter : false
+
+    Shortcut {
+        id: disconnectShortcut
+        enabled: false
+        autoRepeat: false
+        sequence: Qt.platform.os === "osx" ? "Meta+Alt+Shift+Q" : "Ctrl+Alt+Shift+Q"
+        onActivated: {
+            disconnectShortcut.enabled = false
+            session.interrupt()
+            startSessionTimer.interval = 0 // Skip any remaining warning delay
+        }
+    }
 
     function stageStarting(stage)
     {
@@ -32,6 +44,8 @@ Item {
 
     function connectionStarted()
     {
+        disconnectShortcut.enabled = false
+
         // Hide the UI contents so the user doesn't
         // see them briefly when we pop off the StackView
         stageSpinner.visible = false
@@ -62,6 +76,8 @@ Item {
 
     function sessionFinished(portTestResult)
     {
+        disconnectShortcut.enabled = false
+
         if (portTestResult !== 0 && portTestResult !== -1 && streamSegueErrorDialog.text) {
             streamSegueErrorDialog.text += "\n\n" + qsTr("This PC's Internet connection is blocking Moonlight. Streaming over the Internet may not work while connected to this network.")
         }
@@ -195,6 +211,7 @@ Item {
             }
 
             // Start the timer to wait for toasts (or start the session immediately)
+            disconnectShortcut.enabled = true
             startSessionTimer.start()
         }
 
