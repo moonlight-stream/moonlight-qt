@@ -176,7 +176,7 @@ bool VDPAURenderer::initialize(PDECODER_PARAMETERS params)
             qputenv("VDPAU_DRIVER_PATH", driverPath);
             err = av_hwdevice_ctx_create(&m_HwContext,
                                          AV_HWDEVICE_TYPE_VDPAU,
-                                         nullptr, nullptr, 0);
+                                         displayName, nullptr, 0);
             if (err == 0) {
                 // Success!
                 break;
