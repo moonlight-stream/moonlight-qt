@@ -156,7 +156,7 @@ void VTBaseRenderer::setHdrMode(bool enabled) {
             m_MasteringDisplayColorVolume = CFDataCreate(nullptr, (const UInt8*)&mdcv, sizeof(mdcv));
         }
 
-        if (hdrMetadata.maxContentLightLevel != 0 && hdrMetadata.maxFrameAverageLightLevel != 0) {
+        if (hdrMetadata.maxContentLightLevel != 0 || hdrMetadata.maxFrameAverageLightLevel != 0) {
             // This data is all in big-endian
             struct {
                 uint16_t max_content_light_level;

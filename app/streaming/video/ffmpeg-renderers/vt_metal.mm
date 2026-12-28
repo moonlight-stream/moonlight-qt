@@ -348,8 +348,9 @@ public:
         paramBuffer.chromaOffset = simd_make_half2(chromaOffset[0],
                                                    chromaOffset[1]);
 
-        // Set the EDR metadata for HDR10 to enable OS tonemapping
-        if (frame->color_trc == AVCOL_TRC_SMPTE2084 && m_MasteringDisplayColorVolume != nullptr) {
+        // Set the EDR metadata for HDR10 to enable OS tonemapping.
+        // Passing nil for displayInfo or contentInfo uses system defaults.
+        if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
             m_MetalLayer.EDRMetadata = [CAEDRMetadata HDR10MetadataWithDisplayInfo:(__bridge NSData*)m_MasteringDisplayColorVolume
                                                                        contentInfo:(__bridge NSData*)m_ContentLightLevelInfo
                                                                 opticalOutputScale:203.0];
