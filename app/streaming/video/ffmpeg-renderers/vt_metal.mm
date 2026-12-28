@@ -271,25 +271,20 @@ public:
         }
     }
 
-    int getBitnessScaleFactor(AVFrame* frame)
+    float getBitnessScaleFactor(AVFrame* frame)
     {
-        if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
-            // VideoToolbox frames never require scaling
-            return 1;
+        const AVPixFmtDescriptor* formatDesc = av_pix_fmt_desc_get(getFrameSwPixelFormat(frame));
+        if (!formatDesc) {
+            // This shouldn't be possible but handle it anyway
+            SDL_assert(formatDesc);
+            return 1.0f;
         }
-        else {
-            const AVPixFmtDescriptor* formatDesc = av_pix_fmt_desc_get((AVPixelFormat)frame->format);
-            if (!formatDesc) {
-                // This shouldn't be possible but handle it anyway
-                SDL_assert(formatDesc);
-                return 1;
-            }
 
-            // This assumes plane 0 is exclusively the Y component
-            SDL_assert(formatDesc->comp[0].step == 1 || formatDesc->comp[0].step == 2);
-            int bitShift = (formatDesc->comp[0].step * 8) - formatDesc->comp[0].depth - formatDesc->comp[0].shift;
-            return bitShift > 0 ? (1 << bitShift) : 1;
-        }
+        // This assumes plane 0 is exclusively the Y component
+        SDL_assert(formatDesc->comp[0].step == 1 || formatDesc->comp[0].step == 2);
+        uint32_t texMax = (1u << (formatDesc->comp[0].step * 8)) - 1;
+        uint32_t sigMax = ((1u << formatDesc->comp[0].depth) - 1) << formatDesc->comp[0].shift;
+        return (float)texMax / (float)sigMax;
     }
 
     bool updateColorSpaceForFrame(AVFrame* frame)
