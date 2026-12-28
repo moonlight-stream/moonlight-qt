@@ -37,7 +37,13 @@ void NvAddress::setPort(uint16_t port)
 
 void NvAddress::setAddress(QString addr)
 {
-    m_Address = addr;
+    QHostAddress ip(addr);
+    if (ip.protocol() == QAbstractSocket::IPv6Protocol) {
+        m_Address = ip.toString();
+    }
+    else {
+        m_Address = addr;
+    }
 }
 
 void NvAddress::setAddress(QHostAddress addr)
