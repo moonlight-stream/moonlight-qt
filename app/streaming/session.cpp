@@ -2299,6 +2299,9 @@ void Session::exec()
                         updateOptimalWindowDisplayMode();
                     }
 
+                    // After a window resize, we need to reset the pointer lock region
+                    m_InputHandler->updatePointerRegionLock();
+
                     break;
                 }
             }
