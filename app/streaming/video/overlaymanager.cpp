@@ -111,6 +111,15 @@ void OverlayManager::setOverlayRenderer(IOverlayRenderer* renderer)
 {
     QMutexLocker lock(&m_OverlayLock);
     m_Renderer = renderer;
+
+    if (m_Renderer != nullptr) {
+        // Notify the new renderer of any overlays that are already enabled
+        for (int i = 0; i < OverlayType::OverlayMax; i++) {
+            if (m_Overlays[i].enabled.load(std::memory_order_relaxed) && m_Overlays[i].text[0] != '\0') {
+                notifyOverlayUpdatedLocked((OverlayType)i);
+            }
+        }
+    }
 }
 
 void OverlayManager::notifyOverlayUpdatedLocked(OverlayType type)
