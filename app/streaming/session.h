@@ -78,6 +78,10 @@ public:
             {SCM_AV1_HIGH10_444, VIDEO_FORMAT_AV1_HIGH10_444},
         };
 
+        // Mask to the codec families we support; hosts may advertise additional
+        // or future SCM bits that this client does not use.
+        serverCodecModes &= (SCM_MASK_H264 | SCM_MASK_HEVC | SCM_MASK_AV1);
+
         for (QMap<int, int>::const_iterator it = mapping.cbegin(); it != mapping.cend(); ++it) {
             if (serverCodecModes & it.key()) {
                 mask |= it.value();
@@ -85,7 +89,7 @@ public:
             }
         }
 
-        // Make sure nobody forgets to update this for new SCM values
+        // Make sure nobody forgets to update this for new SCM values in supported codec families
         SDL_assert(serverCodecModes == 0);
 
         int val = *this;
