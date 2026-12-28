@@ -274,12 +274,15 @@ public:
             CVBufferSetAttachment(pixBuf, kCVImageBufferCGColorSpaceKey, m_ColorSpace, kCVAttachmentMode_ShouldPropagate);
         }
 
-        // Attach HDR metadata if it has been provided by the host
-        if (m_MasteringDisplayColorVolume != nullptr) {
-            CVBufferSetAttachment(pixBuf, kCVImageBufferMasteringDisplayColorVolumeKey, m_MasteringDisplayColorVolume, kCVAttachmentMode_ShouldPropagate);
-        }
-        if (m_ContentLightLevelInfo != nullptr) {
-            CVBufferSetAttachment(pixBuf, kCVImageBufferContentLightLevelInfoKey, m_ContentLightLevelInfo, kCVAttachmentMode_ShouldPropagate);
+        // Attach HDR metadata if it has been provided by the host and not already
+        // present in the bitstream (which is frame-synchronized).
+        if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
+            if (m_MasteringDisplayColorVolume != nullptr && !CVBufferHasAttachment(pixBuf, kCVImageBufferMasteringDisplayColorVolumeKey)) {
+                CVBufferSetAttachment(pixBuf, kCVImageBufferMasteringDisplayColorVolumeKey, m_MasteringDisplayColorVolume, kCVAttachmentMode_ShouldPropagate);
+            }
+            if (m_ContentLightLevelInfo != nullptr && !CVBufferHasAttachment(pixBuf, kCVImageBufferContentLightLevelInfoKey)) {
+                CVBufferSetAttachment(pixBuf, kCVImageBufferContentLightLevelInfoKey, m_ContentLightLevelInfo, kCVAttachmentMode_ShouldPropagate);
+            }
         }
 
         // If the format has changed or doesn't exist yet, construct it with the
