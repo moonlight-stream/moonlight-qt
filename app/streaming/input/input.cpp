@@ -20,6 +20,8 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
       m_PointerRegionLockToggledByUser(false),
       m_FakeMouseCaptureActive(false),
       m_KeyboardCaptureActive(false),
+      m_OverrodeIgnoreDevices(false),
+      m_OverrodeIgnoreDevicesExcept(false),
       m_CaptureSystemKeysMode(prefs.captureSysKeysMode),
       m_MouseCursorCapturedVisibilityState(SDL_DISABLE),
       m_StreamWidth(streamWidth),
@@ -132,12 +134,6 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
 
     QString streamIgnoreDevices = qgetenv("STREAM_GAMECONTROLLER_IGNORE_DEVICES");
-    QString streamIgnoreDevicesExcept = qgetenv("STREAM_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
-
-    if (!streamIgnoreDevices.isEmpty() && !streamIgnoreDevices.endsWith(',')) {
-        streamIgnoreDevices += ',';
-    }
-    streamIgnoreDevices += m_OldIgnoreDevices;
 
     // STREAM_IGNORE_DEVICE_GUIDS allows to specify additional devices to be ignored when starting
     // the stream in case the scope of STREAM_GAMECONTROLLER_IGNORE_DEVICES is too broad. One such
@@ -156,8 +152,23 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     // For SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, we use the union of SDL_GAMECONTROLLER_IGNORE_DEVICES
     // and STREAM_GAMECONTROLLER_IGNORE_DEVICES while streaming. STREAM_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT
     // overrides SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT while streaming.
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, streamIgnoreDevices.toUtf8());
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, streamIgnoreDevicesExcept.toUtf8());
+    // Use SDL_HINT_OVERRIDE so these can override SDL_GAMECONTROLLER_IGNORE_DEVICES* environment variables.
+    if (!streamIgnoreDevices.isEmpty()) {
+        if (!m_OldIgnoreDevices.isEmpty()) {
+            if (!streamIgnoreDevices.endsWith(',')) {
+                streamIgnoreDevices += ',';
+            }
+            streamIgnoreDevices += m_OldIgnoreDevices;
+        }
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, streamIgnoreDevices.toUtf8(), SDL_HINT_OVERRIDE);
+        m_OverrodeIgnoreDevices = true;
+    }
+
+    if (qEnvironmentVariableIsSet("STREAM_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT")) {
+        QString streamIgnoreDevicesExcept = qgetenv("STREAM_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, streamIgnoreDevicesExcept.toUtf8(), SDL_HINT_OVERRIDE);
+        m_OverrodeIgnoreDevicesExcept = true;
+    }
 
     // We must initialize joystick explicitly before gamecontroller in order
     // to ensure we receive gamecontroller attach events for gamepads where
@@ -244,8 +255,28 @@ SdlInputHandler::~SdlInputHandler()
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
 
     // Restore the ignored devices
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, m_OldIgnoreDevices.toUtf8());
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, m_OldIgnoreDevicesExcept.toUtf8());
+    if (m_OverrodeIgnoreDevices) {
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+        if (m_OldIgnoreDevices.isNull()) {
+            SDL_ResetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
+        }
+        else
+#endif
+        {
+            SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, m_OldIgnoreDevices.toUtf8(), SDL_HINT_OVERRIDE);
+        }
+    }
+    if (m_OverrodeIgnoreDevicesExcept) {
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+        if (m_OldIgnoreDevicesExcept.isNull()) {
+            SDL_ResetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
+        }
+        else
+#endif
+        {
+            SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, m_OldIgnoreDevicesExcept.toUtf8(), SDL_HINT_OVERRIDE);
+        }
+    }
 
 #ifdef STEAM_LINK
     // Hide SDL's cursor on Steam Link after quitting the stream.
