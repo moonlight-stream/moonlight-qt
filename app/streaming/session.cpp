@@ -709,11 +709,12 @@ bool Session::initialize(QQuickWindow* qtWindow)
 
     HostCapabilities host;
     QString gpuModel;
+    QString gfeVersion;
     {
         QReadLocker lock(&m_Computer->lock);
         host.name = m_Computer->name;
         gpuModel = m_Computer->gpuModel;
-        host.gfeVersion = m_Computer->gfeVersion;
+        gfeVersion = m_Computer->gfeVersion;
         host.serverCodecModeSupport = m_Computer->serverCodecModeSupport;
         host.maxLumaPixelsHEVC = m_Computer->maxLumaPixelsHEVC;
         host.isSupportedServerVersion = m_Computer->isSupportedServerVersion;
@@ -721,7 +722,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     }
 
     qInfo() << "Server GPU:" << gpuModel;
-    qInfo() << "Server GFE version:" << host.gfeVersion;
+    qInfo() << "Server GFE version:" << gfeVersion;
 
     LiInitializeVideoCallbacks(&m_VideoCallbacks);
     m_VideoCallbacks.setup = drSetup;
@@ -880,22 +881,6 @@ bool Session::initialize(QQuickWindow* qtWindow)
                                           m_StreamConfig.fps) != DecoderAvailability::Hardware) {
             m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
         }
-
-#ifdef Q_OS_DARWIN
-        {
-            // Prior to GFE 3.11, GFE did not allow us to constrain
-            // the number of reference frames, so we have to fixup the SPS
-            // to allow decoding via VideoToolbox on macOS. Since we don't
-            // have fixup code for HEVC, just avoid it if GFE is too old.
-            QVector<int> gfeVersion = NvHTTP::parseQuad(host.gfeVersion);
-            if (gfeVersion.value(0) < 3 ||
-                (gfeVersion.value(0) == 3 && gfeVersion.value(1) < 11)) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "Disabling HEVC on macOS due to old GFE version");
-                m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_H265);
-            }
-        }
-#endif
         break;
     }
     case StreamingPreferences::VCC_FORCE_H264:
@@ -1221,16 +1206,6 @@ bool Session::validateLaunch(SDL_Window* testWindow, const HostCapabilities& hos
                     emitLaunchWarning(tr("This PC's GPU doesn't support YUV 4:4:4 decoding for selected video codec."));
                 }
             }
-        }
-    }
-
-    if (m_StreamConfig.width >= 3840) {
-        // Only allow 4K on GFE 3.x+
-        if (host.gfeVersion.isEmpty() || host.gfeVersion.startsWith("2.")) {
-            emitLaunchWarning(tr("GeForce Experience 3.0 or higher is required for 4K streaming."));
-
-            m_StreamConfig.width = 1920;
-            m_StreamConfig.height = 1080;
         }
     }
 

@@ -181,27 +181,6 @@ bool NvHTTP::useTrueUid()
     return m_UseTrueUid;
 }
 
-QVector<int>
-NvHTTP::parseQuad(QString quad)
-{
-    QVector<int> ret;
-
-    // Return an empty vector for old GFE versions
-    // that were missing GfeVersion.
-    if (quad.isEmpty()) {
-        return ret;
-    }
-
-    QStringList parts = quad.split(".");
-    ret.reserve(parts.length());
-    for (int i = 0; i < parts.length(); i++)
-    {
-        ret.append(parts.at(i).toInt());
-    }
-
-    return ret;
-}
-
 int
 NvHTTP::getCurrentGame(QString serverInfo)
 {

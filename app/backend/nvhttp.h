@@ -168,10 +168,6 @@ public:
 
     bool useTrueUid();
 
-    static
-    QVector<int>
-    parseQuad(QString quad);
-
     void
     quitApp();
 

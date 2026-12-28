@@ -159,7 +159,6 @@ private:
 
     struct HostCapabilities {
         QString name;
-        QString gfeVersion;
         int serverCodecModeSupport = 0;
         int maxLumaPixelsHEVC = 0;
         bool isSupportedServerVersion = false;
