@@ -78,7 +78,16 @@ CenteredGridView {
         opacity: model.hidden ? 0.4 : 1.0
 
         Image {
-            property bool isPlaceholder: false
+            // Nearly all of Nvidia's official box art does not match the dimensions of placeholder
+            // images, however the one known exception is Overcooked. Therefore, we only execute
+            // the GFE placeholder image size checks for app collector apps (manually added GFE
+            // apps and non-Nvidia hosts like Sunshine), since officially supported GFE games
+            // always have box art. Our own no_app_image.png fallback is always a placeholder.
+            property bool isPlaceholder:
+                (sourceSize.width === 200 && sourceSize.height === 266) || // Our no_app_image.png
+                (model.appCollectorGame &&
+                 ((sourceSize.width === 130 && sourceSize.height === 180) || // GFE 2.0 placeholder image
+                  (sourceSize.width === 628 && sourceSize.height === 888)))  // GFE 3.0 placeholder image
 
             id: appIcon
             anchors.horizontalCenter: parent.horizontalCenter
@@ -86,22 +95,6 @@ CenteredGridView {
             source: model.boxart
 
             onSourceSizeChanged: {
-                // Nearly all of Nvidia's official box art does not match the dimensions of placeholder
-                // images, however the one known exception is Overcooked. Therefore, we only execute
-                // the image size checks if this is not an app collector game. We know the officially
-                // supported games all have box art, so this check is not required.
-                if (!model.appCollectorGame &&
-                    ((sourceSize.width === 130 && sourceSize.height === 180) || // GFE 2.0 placeholder image
-                     (sourceSize.width === 628 && sourceSize.height === 888) || // GFE 3.0 placeholder image
-                     (sourceSize.width === 200 && sourceSize.height === 266)))  // Our no_app_image.png
-                {
-                    isPlaceholder = true
-                }
-                else
-                {
-                    isPlaceholder = false
-                }
-
                 width = 200
                 height = 267
             }

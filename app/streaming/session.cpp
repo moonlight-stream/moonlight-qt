@@ -1010,7 +1010,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
         return false;
     }
 
-    if (m_Preferences->absoluteMouseMode && !m_App.isAppCollectorGame) {
+    if (m_Preferences->absoluteMouseMode && (!m_App.isAppCollectorGame || !m_Computer->isNvidiaServerSoftware)) {
         emitLaunchWarning(tr("Your selection to enable remote desktop mouse mode may cause problems in games."));
     }
 

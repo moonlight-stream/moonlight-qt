@@ -36,7 +36,7 @@ public:
     int id = 0;
     QString name;
     bool hdrSupported = false;
-    bool isAppCollectorGame = false;
+    bool isAppCollectorGame = true; // Sunshine omits IsAppCollectorGame in the applist XML
     bool hidden = false;
     bool directLaunch = false;
 };
