@@ -111,18 +111,18 @@ public:
     };
 
     // Ephemeral traits
-    ComputerState state;
-    PairState pairState;
+    ComputerState state = CS_UNKNOWN;
+    PairState pairState = PS_UNKNOWN;
     NvAddress activeAddress;
-    uint16_t activeHttpsPort;
-    int currentGameId;
+    uint16_t activeHttpsPort = 0;
+    int currentGameId = 0;
     QString gfeVersion;
     QString appVersion;
     QVector<NvDisplayMode> displayModes;
-    int maxLumaPixelsHEVC;
-    int serverCodecModeSupport;
+    int maxLumaPixelsHEVC = 0;
+    int serverCodecModeSupport = 0;
     QString gpuModel;
-    bool isSupportedServerVersion;
+    bool isSupportedServerVersion = false;
     QString legacyUniqueId;
 
     // Persisted traits
@@ -132,12 +132,12 @@ public:
     NvAddress manualAddress;
     QByteArray macAddress;
     QString name;
-    bool hasCustomName;
+    bool hasCustomName = false;
     QString uuid;
     QString serverId;
     QSslCertificate serverCert;
     QVector<NvApp> appList;
-    bool isNvidiaServerSoftware;
+    bool isNvidiaServerSoftware = false;
     // Remember to update isEqualSerialized() when adding fields here!
 
     // Synchronization
@@ -145,7 +145,7 @@ public:
 
 private:
     QAtomicInt m_Deleted;
-    uint16_t externalPort;
+    uint16_t externalPort = 0;
 };
 
 Q_DECLARE_METATYPE(QSharedPointer<NvComputer>)

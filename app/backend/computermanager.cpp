@@ -819,7 +819,8 @@ void ComputerManager::saveHost(QSharedPointer<NvComputer> computer)
     // If no serializable properties changed, don't bother saving hosts
     QMutexLocker lock(&m_DelayedFlushMutex);
     QReadLocker computerLock(&computer->lock);
-    if (!m_LastSerializedHosts.value(computer->uuid).isEqualSerialized(*computer)) {
+    auto it = m_LastSerializedHosts.constFind(computer->uuid);
+    if (it == m_LastSerializedHosts.constEnd() || !it->isEqualSerialized(*computer)) {
         // Queue a request for a delayed flush to QSettings outside of the lock
         computerLock.unlock();
         lock.unlock();
