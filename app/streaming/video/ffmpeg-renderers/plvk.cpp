@@ -339,14 +339,14 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
 #endif
     }
 
-    if (!isSurfacePresentationSupportedByPhysicalDevice(device)) {
+    if (m_VkSurface != VK_NULL_HANDLE && !isSurfacePresentationSupportedByPhysicalDevice(device)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Vulkan device '%s' does not support presenting on window surface",
                     deviceProps->deviceName);
         return false;
     }
 
-    if (hdrOutputRequired && !isColorSpaceSupportedByPhysicalDevice(device, VK_COLOR_SPACE_HDR10_ST2084_EXT)) {
+    if (m_VkSurface != VK_NULL_HANDLE && hdrOutputRequired && !isColorSpaceSupportedByPhysicalDevice(device, VK_COLOR_SPACE_HDR10_ST2084_EXT)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Vulkan device '%s' does not support HDR10 (ST.2084 PQ)",
                     deviceProps->deviceName);
@@ -509,7 +509,16 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     POPULATE_FUNCTION(vkGetPhysicalDeviceSurfaceSupportKHR);
     POPULATE_FUNCTION(vkEnumerateDeviceExtensionProperties);
 
-    {
+    bool createSurface = true;
+#ifdef Q_OS_DARWIN
+    // Test-only renderers may be created on a non-main thread, so avoid
+    // calling SDL_Vulkan_CreateSurface() which modifies the Cocoa view hierarchy.
+    if (params->testOnly) {
+        createSurface = false;
+    }
+#endif
+
+    if (createSurface) {
         // Don't let Qt take DRM master from us during SDL_Vulkan_CreateSurface()
         DrmMasterLocker locker;
 
@@ -526,78 +535,81 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     //
     // For HDR streaming, we try to find an HDR-capable Vulkan device first then
     // try another search without the HDR requirement if the first attempt fails.
-    if (!chooseVulkanDevice(params, params->videoFormat & VIDEO_FORMAT_MASK_10BIT) &&
-        (!(params->videoFormat & VIDEO_FORMAT_MASK_10BIT) || !chooseVulkanDevice(params, false))) {
+    bool hdrOutputPreferred = m_VkSurface != VK_NULL_HANDLE && (params->videoFormat & VIDEO_FORMAT_MASK_10BIT);
+    if (!chooseVulkanDevice(params, hdrOutputPreferred) &&
+        (!hdrOutputPreferred || !chooseVulkanDevice(params, false))) {
         return false;
     }
 
-    if (params->enableVsync) {
-        // FIFO mode improves frame pacing compared with Mailbox, especially for
-        // platforms like X11 that lack a VSyncSource implementation for Pacer.
-        m_VkPresentMode = VK_PRESENT_MODE_FIFO_KHR;
-    }
-    else {
-        // We want immediate mode for V-Sync disabled if possible
-        if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_IMMEDIATE_KHR)) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Using Immediate present mode with V-Sync disabled");
-            m_VkPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    if (m_VkSurface != VK_NULL_HANDLE) {
+        if (params->enableVsync) {
+            // FIFO mode improves frame pacing compared with Mailbox, especially for
+            // platforms like X11 that lack a VSyncSource implementation for Pacer.
+            m_VkPresentMode = VK_PRESENT_MODE_FIFO_KHR;
         }
         else {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "Immediate present mode is not supported by the Vulkan driver. Latency may be higher than normal with V-Sync disabled.");
-
-            // FIFO Relaxed can tear if the frame is running late
-            if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_FIFO_RELAXED_KHR)) {
+            // We want immediate mode for V-Sync disabled if possible
+            if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_IMMEDIATE_KHR)) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Using FIFO Relaxed present mode with V-Sync disabled");
-                m_VkPresentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+                            "Using Immediate present mode with V-Sync disabled");
+                m_VkPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
             }
-            // Mailbox at least provides non-blocking behavior
-            else if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_MAILBOX_KHR)) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Using Mailbox present mode with V-Sync disabled");
-                m_VkPresentMode = VK_PRESENT_MODE_MAILBOX_KHR;
-            }
-            // FIFO is always supported
             else {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Using FIFO present mode with V-Sync disabled");
-                m_VkPresentMode = VK_PRESENT_MODE_FIFO_KHR;
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "Immediate present mode is not supported by the Vulkan driver. Latency may be higher than normal with V-Sync disabled.");
+
+                // FIFO Relaxed can tear if the frame is running late
+                if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_FIFO_RELAXED_KHR)) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "Using FIFO Relaxed present mode with V-Sync disabled");
+                    m_VkPresentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+                }
+                // Mailbox at least provides non-blocking behavior
+                else if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_MAILBOX_KHR)) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "Using Mailbox present mode with V-Sync disabled");
+                    m_VkPresentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+                }
+                // FIFO is always supported
+                else {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "Using FIFO present mode with V-Sync disabled");
+                    m_VkPresentMode = VK_PRESENT_MODE_FIFO_KHR;
+                }
             }
         }
-    }
 
-    // Start with a swapchain that is double-buffered for lowest display latency
-    if (!createSwapchain(1)) {
-        return false;
-    }
+        // Start with a swapchain that is double-buffered for lowest display latency
+        if (!createSwapchain(1)) {
+            return false;
+        }
 
-    m_Renderer = pl_renderer_create(m_Log, m_Vulkan->gpu);
-    if (m_Renderer == nullptr) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "pl_renderer_create() failed");
-        return false;
-    }
+        m_Renderer = pl_renderer_create(m_Log, m_Vulkan->gpu);
+        if (m_Renderer == nullptr) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "pl_renderer_create() failed");
+            return false;
+        }
 
 #ifdef PLVK_USE_EARLY_RENDER_TO_WAIT
-    SDL_Surface *emptySurface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 0, SDL_PIXELFORMAT_ARGB8888);
-    if (emptySurface == nullptr) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "SDL_CreateRGBSurfaceWithFormat() failed: %s", SDL_GetError());
-        return false;
-    }
+        SDL_Surface *emptySurface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 0, SDL_PIXELFORMAT_ARGB8888);
+        if (emptySurface == nullptr) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "SDL_CreateRGBSurfaceWithFormat() failed: %s", SDL_GetError());
+            return false;
+        }
 
-    // emptySurface is owned now by the overlay upload code (even on failure)
-    if (!createOverlay(&m_EmptyOverlay, emptySurface)) {
-        return false;
-    }
+        // emptySurface is owned now by the overlay upload code (even on failure)
+        if (!createOverlay(&m_EmptyOverlay, emptySurface)) {
+            return false;
+        }
 
-    m_EmptyOverlayPart.src = { 0.0f, 0.0f, 1.0f, 1.0f };
-    m_EmptyOverlayPart.dst = { 0.0f, 0.0f, 1.0f, 1.0f };
-    m_EmptyOverlay.num_parts = 1;
-    m_EmptyOverlay.parts = &m_EmptyOverlayPart;
+        m_EmptyOverlayPart.src = { 0.0f, 0.0f, 1.0f, 1.0f };
+        m_EmptyOverlayPart.dst = { 0.0f, 0.0f, 1.0f, 1.0f };
+        m_EmptyOverlay.num_parts = 1;
+        m_EmptyOverlay.parts = &m_EmptyOverlayPart;
 #endif
+    }
 
     // We only need an hwaccel device context if we're going to act as the backend renderer too
     if (m_HwDeviceType == AV_HWDEVICE_TYPE_VULKAN) {
@@ -662,7 +674,7 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     // Set an initial wide colorspace hint to ensure that MoltenVK sets wantsExtendedDynamicRangeContent
     // before we request the first drawable. If we don't do this, our Metal layer ends up stuck in SDR
     // mode even if we later change the colorspace to VK_COLOR_SPACE_HDR10_ST2084_EXT.
-    if (params->videoFormat & VIDEO_FORMAT_MASK_10BIT) {
+    if (m_Swapchain != nullptr && (params->videoFormat & VIDEO_FORMAT_MASK_10BIT)) {
         pl_color_space wideColorspace = {};
         wideColorspace.primaries = PL_COLOR_PRIM_BT_709;
         wideColorspace.transfer = PL_COLOR_TRC_SCRGB;
