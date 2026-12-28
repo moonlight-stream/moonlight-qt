@@ -1257,8 +1257,8 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
                 goto UnmapExit;
             }
 
-            // Restore the swapchain's colorspace from the previous swapchain frame
-            pl_swapchain_colorspace_hint(m_Swapchain, &targetFrame.color);
+            // Reset the cached colorspace so the hint is re-applied to the new swapchain
+            m_LastColorspace = {};
         }
     }
 #endif
