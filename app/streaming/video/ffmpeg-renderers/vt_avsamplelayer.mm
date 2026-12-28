@@ -401,7 +401,6 @@ public:
                 else {
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "Unable to rasterize layer due to missing NSScreen");
-                    SDL_assert(false);
                 }
             }
 
