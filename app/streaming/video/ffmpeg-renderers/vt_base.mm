@@ -14,7 +14,6 @@
 
 VTBaseRenderer::VTBaseRenderer(IFFmpegRenderer::RendererType type) :
     IFFmpegRenderer(type),
-    m_HdrMetadataChanged(false),
     m_MasteringDisplayColorVolume(nullptr),
     m_ContentLightLevelInfo(nullptr) {
 
@@ -169,6 +168,4 @@ void VTBaseRenderer::setHdrMode(bool enabled) {
             m_ContentLightLevelInfo = CFDataCreate(nullptr, (const UInt8*)&cll, sizeof(cll));
         }
     }
-
-    m_HdrMetadataChanged = true;
 }

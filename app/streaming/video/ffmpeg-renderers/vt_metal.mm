@@ -94,7 +94,9 @@ public:
           m_LastCscLumaTexWidth(-1),
           m_LastCscLumaTexHeight(-1),
           m_LastCscChromaTexWidth(-1),
-          m_LastCscChromaTexHeight(-1)
+          m_LastCscChromaTexHeight(-1),
+          m_LastMasteringDisplayColorVolume(nil),
+          m_LastContentLightLevelInfo(nil)
     {
     }
 
@@ -154,6 +156,9 @@ public:
         if (m_TextureCache != nullptr) {
             CFRelease(m_TextureCache);
         }
+
+        [m_LastMasteringDisplayColorVolume release];
+        [m_LastContentLightLevelInfo release];
 
         if (m_MetalView != nullptr) {
             SDL_Metal_DestroyView(m_MetalView);
@@ -294,7 +299,27 @@ public:
             return false;
         }
 
-        if (!hasFrameFormatChanged(frame) && !m_HdrMetadataChanged &&
+        NSData* mdcv = nil;
+        NSData* clli = nil;
+        if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
+            if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
+                CVPixelBufferRef pixBuf = reinterpret_cast<CVPixelBufferRef>(frame->data[3]);
+                mdcv = [(NSData*)CVBufferCopyAttachment(pixBuf, kCVImageBufferMasteringDisplayColorVolumeKey, nullptr) autorelease];
+                clli = [(NSData*)CVBufferCopyAttachment(pixBuf, kCVImageBufferContentLightLevelInfoKey, nullptr) autorelease];
+            }
+            if (!mdcv) {
+                mdcv = (__bridge NSData*)m_MasteringDisplayColorVolume;
+            }
+            if (!clli) {
+                clli = (__bridge NSData*)m_ContentLightLevelInfo;
+            }
+        }
+
+        bool edrMetadataChanged =
+            (mdcv != m_LastMasteringDisplayColorVolume && ![mdcv isEqual:m_LastMasteringDisplayColorVolume]) ||
+            (clli != m_LastContentLightLevelInfo && ![clli isEqual:m_LastContentLightLevelInfo]);
+
+        if (!hasFrameFormatChanged(frame) && !edrMetadataChanged &&
                 m_CscParamsBuffer && m_VideoPipelineState && m_OverlayPipelineState &&
                 lumaTexWidth == m_LastCscLumaTexWidth && lumaTexHeight == m_LastCscLumaTexHeight &&
                 chromaTexWidth == m_LastCscChromaTexWidth && chromaTexHeight == m_LastCscChromaTexHeight) {
@@ -349,10 +374,11 @@ public:
                                                    chromaOffset[1]);
 
         // Set the EDR metadata for HDR10 to enable OS tonemapping.
-        // Passing nil for displayInfo or contentInfo uses system defaults.
+        // Prefer frame-synchronized bitstream metadata over async host metadata,
+        // and fall back to Apple's system defaults when nil.
         if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
-            m_MetalLayer.EDRMetadata = [CAEDRMetadata HDR10MetadataWithDisplayInfo:(__bridge NSData*)m_MasteringDisplayColorVolume
-                                                                       contentInfo:(__bridge NSData*)m_ContentLightLevelInfo
+            m_MetalLayer.EDRMetadata = [CAEDRMetadata HDR10MetadataWithDisplayInfo:mdcv
+                                                                       contentInfo:clli
                                                                 opticalOutputScale:203.0];
         }
         else {
@@ -360,6 +386,14 @@ public:
         }
 
         [CATransaction commit];
+
+        [mdcv retain];
+        [m_LastMasteringDisplayColorVolume release];
+        m_LastMasteringDisplayColorVolume = mdcv;
+
+        [clli retain];
+        [m_LastContentLightLevelInfo release];
+        m_LastContentLightLevelInfo = clli;
 
         paramBuffer.bitnessScaleFactor = getBitnessScaleFactor(frame);
 
@@ -428,7 +462,6 @@ public:
         m_LastCscLumaTexHeight = lumaTexHeight;
         m_LastCscChromaTexWidth = chromaTexWidth;
         m_LastCscChromaTexHeight = chromaTexHeight;
-        m_HdrMetadataChanged = false;
         return true;
     }
 
@@ -1167,6 +1200,8 @@ private:
     int m_LastCscLumaTexHeight;
     int m_LastCscChromaTexWidth;
     int m_LastCscChromaTexHeight;
+    NSData* m_LastMasteringDisplayColorVolume;
+    NSData* m_LastContentLightLevelInfo;
 };
 
 @implementation DisplayLinkDelegate {
