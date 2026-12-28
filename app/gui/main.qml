@@ -259,6 +259,7 @@ ApplicationWindow {
 
     header: ToolBar {
         id: toolBar
+        Keys.forwardTo: [stackView]
         height: 60
         anchors.topMargin: 5
         anchors.bottomMargin: 5
