@@ -1375,15 +1375,8 @@ void DrmRenderer::enterOverlayCompositionMode()
         return;
     }
 
-    // Turn off all existing overlay planes
-    for (auto &overlay : m_OverlayPlanes) {
-        if (overlay.isValid()) {
-            m_PropSetter.disablePlane(overlay);
-        }
-    }
-
     struct drm_mode_create_dumb createBuf = {};
-    uint32_t fbId;
+    uint32_t fbId = 0;
     void* mapping = nullptr;
 
     createBuf.width = m_OutputRect.w;
@@ -1405,8 +1398,33 @@ void DrmRenderer::enterOverlayCompositionMode()
         goto Fail;
     }
 
+    // Create an SDL surface that wraps our dumb buffer mapping
+    m_OverlayCompositionSurface = SDL_CreateRGBSurfaceWithFormatFrom(mapping,
+                                                                     m_OutputRect.w,
+                                                                     m_OutputRect.h,
+                                                                     32,
+                                                                     createBuf.pitch,
+                                                                     SDL_PIXELFORMAT_ARGB8888);
+    if (!m_OverlayCompositionSurface) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "SDL_CreateRGBSurfaceWithFormatFrom() failed: %s",
+                     SDL_GetError());
+        goto Fail;
+    }
+    m_OverlayCompositionSurface->userdata = (void*)createBuf.size;
+
+    // Disable blending to avoid costly reads of possibly WC/UC data
+    SDL_SetSurfaceBlendMode(m_OverlayCompositionSurface, SDL_BLENDMODE_NONE);
+
     {
         auto txLock = m_PropSetter.lockTransaction();
+
+        // Turn off all other existing overlay planes
+        for (int i = 1; i < Overlay::OverlayMax; i++) {
+            if (m_OverlayPlanes[i].isValid()) {
+                m_PropSetter.disablePlane(m_OverlayPlanes[i]);
+            }
+        }
 
         // Configure the overlay plane to cover the entire display
         m_PropSetter.configurePlane(m_OverlayPlanes[0], m_Crtc.objectId(),
@@ -1423,20 +1441,15 @@ void DrmRenderer::enterOverlayCompositionMode()
         m_PropSetter.flipPlane(m_OverlayPlanes[0], fbId, createBuf.handle);
     }
 
-    // Create an SDL surface that wraps our dumb buffer mapping
-    m_OverlayCompositionSurface = SDL_CreateRGBSurfaceWithFormatFrom(mapping,
-                                                                     m_OutputRect.w,
-                                                                     m_OutputRect.h,
-                                                                     32,
-                                                                     createBuf.pitch,
-                                                                     SDL_PIXELFORMAT_ARGB8888);
-    m_OverlayCompositionSurface->userdata = (void*)createBuf.size;
-
-    // Disable blending to avoid costly reads of possibly WC/UC data
-    SDL_SetSurfaceBlendMode(m_OverlayCompositionSurface, SDL_BLENDMODE_NONE);
+    // Clear tracked overlay rects since all previous overlay planes were replaced
+    memset(m_OverlayRects, 0, sizeof(m_OverlayRects));
     return;
 
 Fail:
+    if (fbId) {
+        drmModeRmFB(m_DrmFd, fbId);
+    }
+
     if (mapping) {
         munmap(mapping, createBuf.size);
     }
