@@ -170,7 +170,7 @@ public:
 
         if (frame->format == AV_PIX_FMT_VIDEOTOOLBOX) {
             CVPixelBufferRef pixBuf = (CVPixelBufferRef)frame->data[3];
-            if (!pixBuf || CVPixelBufferGetPlaneCount(pixBuf) < 2) {
+            if (!pixBuf || CVPixelBufferGetPlaneCount(pixBuf) != 2) {
                 return false;
             }
 
@@ -501,6 +501,13 @@ public:
 
         CVPixelBufferRef pixBuf = reinterpret_cast<CVPixelBufferRef>(frame->data[3]);
         size_t planes = getFramePlaneCount(frame);
+        if (planes != 2) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Unsupported VideoToolbox plane count %zu for pixel format: %x",
+                         planes,
+                         CVPixelBufferGetPixelFormatType(pixBuf));
+            return false;
+        }
 
         // Create Metal textures for the planes of the CVPixelBuffer
         for (size_t i = 0; i < planes; i++) {
