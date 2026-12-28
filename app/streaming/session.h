@@ -157,7 +157,16 @@ private:
 
     bool startConnectionAsync();
 
-    bool validateLaunch(SDL_Window* testWindow);
+    struct HostCapabilities {
+        QString name;
+        QString gfeVersion;
+        int serverCodecModeSupport = 0;
+        int maxLumaPixelsHEVC = 0;
+        bool isSupportedServerVersion = false;
+        bool isNvidiaServerSoftware = false;
+    };
+
+    bool validateLaunch(SDL_Window* testWindow, const HostCapabilities& host);
 
     void emitLaunchWarning(QString text);
 

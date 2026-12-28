@@ -33,6 +33,7 @@
 #include <openssl/rand.h>
 
 #include <QCoreApplication>
+#include <QReadLocker>
 #include <QRunnable>
 #include <QThread>
 #include <QThreadPool>
@@ -706,8 +707,21 @@ bool Session::initialize(QQuickWindow* qtWindow)
         return false;
     }
 
-    qInfo() << "Server GPU:" << m_Computer->gpuModel;
-    qInfo() << "Server GFE version:" << m_Computer->gfeVersion;
+    HostCapabilities host;
+    QString gpuModel;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        host.name = m_Computer->name;
+        gpuModel = m_Computer->gpuModel;
+        host.gfeVersion = m_Computer->gfeVersion;
+        host.serverCodecModeSupport = m_Computer->serverCodecModeSupport;
+        host.maxLumaPixelsHEVC = m_Computer->maxLumaPixelsHEVC;
+        host.isSupportedServerVersion = m_Computer->isSupportedServerVersion;
+        host.isNvidiaServerSoftware = m_Computer->isNvidiaServerSoftware;
+    }
+
+    qInfo() << "Server GPU:" << gpuModel;
+    qInfo() << "Server GFE version:" << host.gfeVersion;
 
     LiInitializeVideoCallbacks(&m_VideoCallbacks);
     m_VideoCallbacks.setup = drSetup;
@@ -873,7 +887,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
             // the number of reference frames, so we have to fixup the SPS
             // to allow decoding via VideoToolbox on macOS. Since we don't
             // have fixup code for HEVC, just avoid it if GFE is too old.
-            QVector<int> gfeVersion = NvHTTP::parseQuad(m_Computer->gfeVersion);
+            QVector<int> gfeVersion = NvHTTP::parseQuad(host.gfeVersion);
             if (gfeVersion.value(0) < 3 ||
                 (gfeVersion.value(0) == 3 && gfeVersion.value(1) < 11)) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
@@ -972,7 +986,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
 
     // Check for validation errors/warnings and emit
     // signals for them, if appropriate
-    bool ret = validateLaunch(testWindow);
+    bool ret = validateLaunch(testWindow, host);
 
     if (ret) {
         // Video format is now locked in
@@ -1007,14 +1021,14 @@ void Session::emitLaunchWarning(QString text)
     }
 }
 
-bool Session::validateLaunch(SDL_Window* testWindow)
+bool Session::validateLaunch(SDL_Window* testWindow, const HostCapabilities& host)
 {
-    if (!m_Computer->isSupportedServerVersion) {
-        emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.").arg(m_Computer->name));
+    if (!host.isSupportedServerVersion) {
+        emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.").arg(host.name));
         return false;
     }
 
-    if (m_Preferences->absoluteMouseMode && (!m_App.isAppCollectorGame || !m_Computer->isNvidiaServerSoftware)) {
+    if (m_Preferences->absoluteMouseMode && (!m_App.isAppCollectorGame || !host.isNvidiaServerSoftware)) {
         emitLaunchWarning(tr("Your selection to enable remote desktop mouse mode may cause problems in games."));
     }
 
@@ -1023,7 +1037,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
     }
 
     if (m_SupportedVideoFormats & VIDEO_FORMAT_MASK_AV1) {
-        if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_MASK_AV1) == 0) {
+        if (m_SupportedVideoFormats.maskByServerCodecModes(host.serverCodecModeSupport & SCM_MASK_AV1) == 0) {
             if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1) {
                 emitLaunchWarning(tr("Your host software or GPU doesn't support encoding AV1."));
             }
@@ -1053,7 +1067,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
     }
 
     if (m_SupportedVideoFormats & VIDEO_FORMAT_MASK_H265) {
-        if (m_Computer->maxLumaPixelsHEVC == 0) {
+        if (host.maxLumaPixelsHEVC == 0) {
             if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_HEVC) {
                 emitLaunchWarning(tr("Your host PC doesn't support encoding HEVC."));
             }
@@ -1095,7 +1109,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
             emitLaunchWarning(tr("Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance."));
         }
         else {
-            if (m_Computer->maxLumaPixelsHEVC == 0 &&
+            if (host.maxLumaPixelsHEVC == 0 &&
                     getDecoderAvailability(testWindow,
                                            m_Preferences->videoDecoderSelection,
                                            VIDEO_FORMAT_H265,
@@ -1119,7 +1133,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
             emitLaunchWarning(tr("This PC's GPU doesn't support 10-bit HEVC or AV1 decoding for HDR streaming."));
         }
         // Check that the server GPU supports HDR
-        else if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_MASK_10BIT) == 0) {
+        else if (m_SupportedVideoFormats.maskByServerCodecModes(host.serverCodecModeSupport & SCM_MASK_10BIT) == 0) {
             emitLaunchWarning(tr("Your host PC doesn't support HDR streaming."));
             m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
         }
@@ -1127,7 +1141,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
             bool displayedHdrSoftwareDecodeWarning = false;
 
             // Check that the available HDR-capable codecs on the client and server are compatible
-            if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_AV1_MAIN10)) {
+            if (m_SupportedVideoFormats.maskByServerCodecModes(host.serverCodecModeSupport & SCM_AV1_MAIN10)) {
                 auto da = getDecoderAvailability(testWindow,
                                                  m_Preferences->videoDecoderSelection,
                                                  VIDEO_FORMAT_AV1_MAIN10,
@@ -1145,7 +1159,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
                     displayedHdrSoftwareDecodeWarning = true;
                 }
             }
-            if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_HEVC_MAIN10)) {
+            if (m_SupportedVideoFormats.maskByServerCodecModes(host.serverCodecModeSupport & SCM_HEVC_MAIN10)) {
                 auto da = getDecoderAvailability(testWindow,
                                                  m_Preferences->videoDecoderSelection,
                                                  VIDEO_FORMAT_H265_MAIN10,
@@ -1167,19 +1181,19 @@ bool Session::validateLaunch(SDL_Window* testWindow)
 
         // Check for compatibility between server and client codecs
         if ((m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) && // Ignore this check if we already failed one above
-            !(m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport) & VIDEO_FORMAT_MASK_10BIT)) {
+            !(m_SupportedVideoFormats.maskByServerCodecModes(host.serverCodecModeSupport) & VIDEO_FORMAT_MASK_10BIT)) {
             emitLaunchWarning(tr("Your host PC and client PC don't support the same HDR video codecs."));
             m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
         }
     }
 
     if (m_Preferences->enableYUV444) {
-        if (!(m_Computer->serverCodecModeSupport & SCM_MASK_YUV444)) {
+        if (!(host.serverCodecModeSupport & SCM_MASK_YUV444)) {
             emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming."));
             m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_YUV444);
         }
         else {
-            m_SupportedVideoFormats.removeByMask(~m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport));
+            m_SupportedVideoFormats.removeByMask(~m_SupportedVideoFormats.maskByServerCodecModes(host.serverCodecModeSupport));
 
             if (!m_SupportedVideoFormats.isEmpty() &&
                 !(m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444)) {
@@ -1212,7 +1226,7 @@ bool Session::validateLaunch(SDL_Window* testWindow)
 
     if (m_StreamConfig.width >= 3840) {
         // Only allow 4K on GFE 3.x+
-        if (m_Computer->gfeVersion.isEmpty() || m_Computer->gfeVersion.startsWith("2.")) {
+        if (host.gfeVersion.isEmpty() || host.gfeVersion.startsWith("2.")) {
             emitLaunchWarning(tr("GeForce Experience 3.0 or higher is required for 4K streaming."));
 
             m_StreamConfig.width = 1920;
@@ -1253,10 +1267,10 @@ bool Session::validateLaunch(SDL_Window* testWindow)
     //
     // However, if we aren't using Nvidia hosting software, don't assume anything about
     // encoding capabilities by using HEVC Main 10 support. It will likely be wrong.
-    if ((m_StreamConfig.width > 4096 || m_StreamConfig.height > 4096) && m_Computer->isNvidiaServerSoftware) {
+    if ((m_StreamConfig.width > 4096 || m_StreamConfig.height > 4096) && host.isNvidiaServerSoftware) {
         // Pascal added support for 8K HEVC encoding support. Maxwell 2 could encode HEVC but only up to 4K.
         // We can't directly identify Pascal, but we can look for HEVC Main10 which was added in the same generation.
-        if (m_Computer->maxLumaPixelsHEVC == 0 || !(m_Computer->serverCodecModeSupport & SCM_HEVC_MAIN10)) {
+        if (host.maxLumaPixelsHEVC == 0 || !(host.serverCodecModeSupport & SCM_HEVC_MAIN10)) {
             emit displayLaunchError(tr("Your host PC's GPU doesn't support streaming video resolutions over 4K."));
             return false;
         }
@@ -1672,40 +1686,73 @@ public:
 // Called in a non-main thread
 bool Session::startConnectionAsync()
 {
-    // The UI should have ensured the old game was already quit
-    // if we decide to stream a different game.
-    Q_ASSERT(m_Computer->currentGameId == 0 ||
-             m_Computer->currentGameId == m_App.id);
-
-    bool enableGameOptimizations;
-    if (m_Computer->isNvidiaServerSoftware) {
-        // GFE will set all settings to 720p60 if it doesn't recognize
-        // the chosen resolution. Avoid that by disabling SOPS when it
-        // is not streaming a supported resolution.
-        enableGameOptimizations = false;
-        for (const NvDisplayMode &mode : std::as_const(m_Computer->displayModes)) {
-            if (mode.width == m_StreamConfig.width &&
-                    mode.height == m_StreamConfig.height) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Found host supported resolution: %dx%d",
-                            mode.width, mode.height);
-                enableGameOptimizations = m_Preferences->gameOptimizations;
-                break;
+    NvAddress activeAddress;
+    uint16_t activeHttpsPort = 0;
+    QSslCertificate serverCert;
+    bool isCaTrusted = false;
+    int currentGameId = 0;
+    bool isNvidiaServerSoftware = false;
+    bool foundSupportedResolution = false;
+    bool enableGameOptimizations = false;
+    QByteArray siAppVersion;
+    int serverCodecModeSupport = 0;
+    QByteArray siGfeVersion;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        activeAddress = m_Computer->activeAddress;
+        activeHttpsPort = m_Computer->activeHttpsPort;
+        serverCert = m_Computer->serverCert;
+        isCaTrusted = m_Computer->isCaTrustedIdentity();
+        currentGameId = m_Computer->currentGameId;
+        isNvidiaServerSoftware = m_Computer->isNvidiaServerSoftware;
+        if (isNvidiaServerSoftware) {
+            // GFE will set all settings to 720p60 if it doesn't recognize
+            // the chosen resolution. Avoid that by disabling SOPS when it
+            // is not streaming a supported resolution.
+            enableGameOptimizations = false;
+            for (const NvDisplayMode &mode : std::as_const(m_Computer->displayModes)) {
+                if (mode.width == m_StreamConfig.width &&
+                        mode.height == m_StreamConfig.height) {
+                    foundSupportedResolution = true;
+                    enableGameOptimizations = m_Preferences->gameOptimizations;
+                    break;
+                }
             }
         }
+        else {
+            // Always send SOPS to Sunshine because we may repurpose the
+            // option to control whether the display mode is adjusted
+            enableGameOptimizations = m_Preferences->gameOptimizations;
+        }
+        siAppVersion = m_Computer->appVersion.toUtf8();
+        serverCodecModeSupport = m_Computer->serverCodecModeSupport;
+        if (!m_Computer->gfeVersion.isEmpty()) {
+            siGfeVersion = m_Computer->gfeVersion.toUtf8();
+        }
     }
-    else {
-        // Always send SOPS to Sunshine because we may repurpose the
-        // option to control whether the display mode is adjusted
-        enableGameOptimizations = m_Preferences->gameOptimizations;
+
+    if (foundSupportedResolution) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Found host supported resolution: %dx%d",
+                    m_StreamConfig.width, m_StreamConfig.height);
     }
+
+    // The UI should have ensured the old game was already quit
+    // if we decide to stream a different game.
+    Q_ASSERT(currentGameId == 0 ||
+             currentGameId == m_App.id);
 
     QString rtspSessionUrl;
 
     try {
-        NvHTTP http(m_Computer.data());
-        http.startApp(m_Computer->currentGameId != 0 ? "resume" : "launch",
-                      m_Computer->isNvidiaServerSoftware,
+        NvHTTP http(activeAddress,
+                    activeHttpsPort,
+                    serverCert,
+                    !isNvidiaServerSoftware,
+                    nullptr,
+                    isCaTrusted);
+        http.startApp(currentGameId != 0 ? "resume" : "launch",
+                      isNvidiaServerSoftware,
                       m_App.id, &m_StreamConfig,
                       enableGameOptimizations,
                       m_Preferences->playAudioOnHost,
@@ -1720,20 +1767,15 @@ bool Session::startConnectionAsync()
         return false;
     }
 
-    QByteArray hostnameStr = m_Computer->activeAddress.address().toUtf8();
-    QByteArray siAppVersion = m_Computer->appVersion.toUtf8();
+    QByteArray hostnameStr = activeAddress.address().toUtf8();
 
     SERVER_INFORMATION hostInfo;
     LiInitializeServerInformation(&hostInfo);
     hostInfo.address = hostnameStr.data();
     hostInfo.serverInfoAppVersion = siAppVersion.data();
-    hostInfo.serverCodecModeSupport = m_Computer->serverCodecModeSupport;
+    hostInfo.serverCodecModeSupport = serverCodecModeSupport;
 
     // Older GFE versions didn't have this field
-    QByteArray siGfeVersion;
-    if (!m_Computer->gfeVersion.isEmpty()) {
-        siGfeVersion = m_Computer->gfeVersion.toUtf8();
-    }
     if (!siGfeVersion.isEmpty()) {
         hostInfo.serverInfoGfeVersion = siGfeVersion.data();
     }
@@ -1758,9 +1800,9 @@ bool Session::startConnectionAsync()
         // Use 1392 byte video packets by default
         m_StreamConfig.packetSize = 1392;
 
-        // getActiveAddressReachability() does network I/O, so we only attempt to check
+        // getAddressReachability() does network I/O, so we only attempt to check
         // reachability if we've already contacted the PC successfully.
-        switch (m_Computer->getActiveAddressReachability()) {
+        switch (NvComputer::getAddressReachability(activeAddress)) {
         case NvComputer::RI_LAN:
             // This address is on-link, so treat it as a local address
             // even if it's not in RFC 1918 space or it's an IPv6 address.
@@ -1985,10 +2027,15 @@ void Session::exec()
 
     // We use only the computer name on macOS to match Apple conventions where the
     // app name is featured in the menu bar and the document name is in the title bar.
+    QString computerName;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        computerName = m_Computer->name;
+    }
 #ifdef Q_OS_DARWIN
-    std::string windowName = QString(m_Computer->name).toStdString();
+    std::string windowName = computerName.toStdString();
 #else
-    std::string windowName = QString(m_Computer->name + " - Moonlight").toStdString();
+    std::string windowName = QString(computerName + " - Moonlight").toStdString();
 #endif
 
     m_Window = SDL_CreateWindow(windowName.c_str(),

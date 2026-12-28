@@ -83,6 +83,9 @@ public:
         RI_VPN,
     };
 
+    static ReachabilityType
+    getAddressReachability(const NvAddress& address);
+
     ReachabilityType
     getActiveAddressReachability() const;
 

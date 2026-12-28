@@ -414,18 +414,23 @@ NvComputer::ReachabilityType NvComputer::getActiveAddressReachability() const
     {
         QReadLocker readLocker(&lock);
 
-        if (activeAddress.isNull()) {
-            return ReachabilityType::RI_UNKNOWN;
-        }
-
         // Grab a copy of the active address to avoid having to hold
         // the computer lock while doing socket operations
         copyOfActiveAddress = activeAddress;
     }
 
+    return getAddressReachability(copyOfActiveAddress);
+}
+
+NvComputer::ReachabilityType NvComputer::getAddressReachability(const NvAddress& address)
+{
+    if (address.isNull()) {
+        return ReachabilityType::RI_UNKNOWN;
+    }
+
     QTcpSocket s;
     s.setProxy(QNetworkProxy::NoProxy);
-    s.connectToHost(copyOfActiveAddress.address(), copyOfActiveAddress.port());
+    s.connectToHost(address.address(), address.port());
     if (s.waitForConnected(3000)) {
         Q_ASSERT(!s.localAddress().isNull());
         Q_ASSERT(!s.peerAddress().isNull());
