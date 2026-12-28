@@ -1,6 +1,7 @@
 #pragma once
 
 #include "computermanager.h"
+#include <atomic>
 #include <QPair>
 #include <QSet>
 #include <QString>
@@ -15,6 +16,7 @@ class BoxArtManager : public QObject
 
 public:
     explicit BoxArtManager(QObject *parent = nullptr);
+    ~BoxArtManager();
 
     QUrl
     loadBoxArt(QSharedPointer<NvComputer> computer, NvApp& app);
@@ -41,6 +43,7 @@ private:
     getFilePathForBoxArt(QSharedPointer<NvComputer> computer, int appId) const;
 
     QString m_BoxArtDir;
+    std::atomic<bool> m_Abort{false};
     QThreadPool m_ThreadPool;
     QSet<QPair<QString, int>> m_PendingFetches;
 };
