@@ -136,6 +136,9 @@ bool MetalVulkanTextureFactory::mapVideoToolboxToPlacebo(const AVFrame *frame, p
         case kCVPixelFormatType_444YpCbCr8BiPlanarFullRange:
             fmt = (i == 0) ? MTLPixelFormatR8Unorm : MTLPixelFormatRG8Unorm;
             texParams.format = pl_find_named_fmt(m_Vulkan->gpu, (i == 0) ? "r8" : "rg8");
+            mappedFrame->repr.bits.sample_depth = 8;
+            mappedFrame->repr.bits.color_depth = 8;
+            mappedFrame->repr.bits.bit_shift = 0;
             break;
 
         case kCVPixelFormatType_420YpCbCr10BiPlanarFullRange:
@@ -144,6 +147,9 @@ bool MetalVulkanTextureFactory::mapVideoToolboxToPlacebo(const AVFrame *frame, p
         case kCVPixelFormatType_444YpCbCr10BiPlanarVideoRange:
             fmt = (i == 0) ? MTLPixelFormatR16Unorm : MTLPixelFormatRG16Unorm;
             texParams.format = pl_find_named_fmt(m_Vulkan->gpu, (i == 0) ? "r16" : "rg16");
+            mappedFrame->repr.bits.sample_depth = 16;
+            mappedFrame->repr.bits.color_depth = 10;
+            mappedFrame->repr.bits.bit_shift = 6;
             break;
 
         default:
