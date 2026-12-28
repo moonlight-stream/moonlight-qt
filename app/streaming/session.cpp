@@ -99,7 +99,9 @@ void Session::clStageFailed(int stage, int errorCode)
 {
     // Perform the port test now, while we're on the async connection thread and not blocking the UI.
     unsigned int portFlags = LiGetPortFlagsFromStage(stage);
-    s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    if (s_ActiveSession->m_Preferences->detectNetworkBlocking && portFlags != 0) {
+        s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    }
 
     char failingPorts[128];
     LiStringifyPortFlags(portFlags, ", ", failingPorts, sizeof(failingPorts));
@@ -1318,7 +1320,8 @@ private:
 
         unsigned int portFlags = m_Session->m_TerminationErrorCode != 0 ?
                     LiGetPortFlagsFromTerminationErrorCode(m_Session->m_TerminationErrorCode) : 0;
-        if (portFlags != 0) {
+        bool runPortTest = m_Session->m_Preferences->detectNetworkBlocking && portFlags != 0;
+        if (runPortTest) {
             // Finish cleanup of the connection state before running the port test
             // so audio playback and background stream threads do not continue while
             // connectivity checks wait for network timeouts.
@@ -1338,7 +1341,7 @@ private:
         }
 
         // Finish cleanup of the connection state if we didn't already do so above
-        if (portFlags == 0) {
+        if (!runPortTest) {
             LiStopConnection();
         }
 
