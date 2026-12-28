@@ -776,38 +776,34 @@ void ComputerManager::handleMdnsServiceResolved(MdnsPendingComputer* computer,
                                                 QVector<QHostAddress>& addresses)
 {
     QHostAddress v6Global = getBestGlobalAddressV6(addresses);
-    bool added = false;
+    QHostAddress bestAddress;
 
-    // Add the host using the IPv4 address
+    // Prefer IPv4, then link-local/site-local/ULA IPv6, then global IPv6.
+    // NB: We don't just call addNewHost() with v6Global when we have a local address
+    // because the global IPv6 address may not be reachable (if the user hasn't installed
+    // the IPv6 helper yet or if this host lacks outbound IPv6 capability). We still pass
+    // v6Global so it gets stored even if it's not currently reachable.
     for (const QHostAddress& address : std::as_const(addresses)) {
         if (address.protocol() == QAbstractSocket::IPv4Protocol) {
-            // NB: We don't just call addNewHost() here with v6Global because the IPv6
-            // address may not be reachable (if the user hasn't installed the IPv6 helper yet
-            // or if this host lacks outbound IPv6 capability). We want to add IPv6 even if
-            // it's not currently reachable.
-            addNewHost(NvAddress(address, computer->port()),
-                       true, computer->hostname(),
-                       NvAddress(v6Global, computer->port()));
-            added = true;
+            bestAddress = address;
             break;
+        }
+        if (bestAddress.isNull() && address.protocol() == QAbstractSocket::IPv6Protocol &&
+                (address.isInSubnet(QHostAddress("fe80::"), 10) ||
+                 address.isInSubnet(QHostAddress("fec0::"), 10) ||
+                 address.isInSubnet(QHostAddress("fc00::"), 7))) {
+            bestAddress = address;
         }
     }
 
-    if (!added) {
-        // If we get here, there wasn't an IPv4 address so we'll do it v6-only
-        for (const QHostAddress& address : std::as_const(addresses)) {
-            if (address.protocol() == QAbstractSocket::IPv6Protocol) {
-                // Use a link-local or site-local address for the "local address"
-                if (address.isInSubnet(QHostAddress("fe80::"), 10) ||
-                        address.isInSubnet(QHostAddress("fec0::"), 10) ||
-                        address.isInSubnet(QHostAddress("fc00::"), 7)) {
-                    addNewHost(NvAddress(address, computer->port()),
-                               true, computer->hostname(),
-                               NvAddress(v6Global, computer->port()));
-                    break;
-                }
-            }
-        }
+    if (bestAddress.isNull()) {
+        bestAddress = v6Global;
+    }
+
+    if (!bestAddress.isNull()) {
+        addNewHost(NvAddress(bestAddress, computer->port()),
+                   true, computer->hostname(),
+                   NvAddress(v6Global, computer->port()));
     }
 
     m_PendingResolution.removeOne(computer);
@@ -1252,6 +1248,9 @@ private:
             if (m_MdnsIpv6Address.isNull()) {
                 qInfo() << "Processing new PC" << m_Name << "from mDNS with local address" << m_Address.toString();
             }
+            else if (m_Address == m_MdnsIpv6Address) {
+                qInfo() << "Processing new PC" << m_Name << "from mDNS with IPv6 address" << m_MdnsIpv6Address.toString();
+            }
             else {
                 qInfo() << "Processing new PC" << m_Name << "from mDNS with local address" << m_Address.toString()
                         << "and IPv6 address" << m_MdnsIpv6Address.toString();
@@ -1263,7 +1262,7 @@ private:
 
         // Perform initial serverinfo fetch over HTTP to discover HttpsPort and basic metadata
         QString serverInfo = fetchServerInfo(http);
-        if (serverInfo.isEmpty() && !m_MdnsIpv6Address.isNull()) {
+        if (serverInfo.isEmpty() && !m_MdnsIpv6Address.isNull() && m_MdnsIpv6Address != m_Address) {
             // Retry using the global IPv6 address if the IPv4 or link-local IPv6 address fails
             http.setAddress(m_MdnsIpv6Address);
             serverInfo = fetchServerInfo(http);
@@ -1367,10 +1366,9 @@ private:
 
         // Update addresses depending on the context
         if (m_Mdns) {
-            // Only update local address if we actually reached the PC via this address.
-            // If we reached it via the IPv6 address after the local address failed,
-            // don't store the non-working local address.
-            if (http.address() == m_Address) {
+            // Only update local address if we actually reached the PC via a local address.
+            // If we reached it via the global IPv6 address, don't store it as the local address.
+            if (http.address() == m_Address && m_Address != m_MdnsIpv6Address) {
                 newComputer->localAddress = m_Address;
             }
 
