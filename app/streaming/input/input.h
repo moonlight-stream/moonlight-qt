@@ -238,6 +238,12 @@ private:
 
     void sendGamepadBatteryState(GamepadState* state, SDL_JoystickPowerLevel level);
 
+    void handleControllerDeviceAdded(SDL_ControllerDeviceEvent* event);
+
+    void handleControllerDeviceRemoved(SDL_ControllerDeviceEvent* event);
+
+    void reconcileGamepadMask();
+
     void handleAbsoluteFingerEvent(SDL_TouchFingerEvent* event);
 
     void emulateAbsoluteFingerEvent(SDL_TouchFingerEvent* event);
