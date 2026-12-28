@@ -274,7 +274,7 @@ void SystemProperties::refreshDisplays()
             else if (bestMode.refresh_rate >= 28 && bestMode.refresh_rate <= 32) {
                 monitorRefreshRates.append(30);
             }
-            else {
+            else if (bestMode.refresh_rate > 0) {
                 monitorRefreshRates.append(bestMode.refresh_rate);
             }
         }
