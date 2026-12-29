@@ -8,6 +8,7 @@
 #define PL_LIBAV_IMPLEMENTATION 0
 #include <libplacebo/utils/libav.h>
 
+#include <Limelight.h>
 #include <SDL_vulkan.h>
 
 extern "C" {
@@ -463,7 +464,6 @@ bool PlVkRenderer::isExtensionSupportedByPhysicalDevice(VkPhysicalDevice device,
 bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
 {
     m_Window = params->window;
-    m_MaxVideoFps = params->frameRate;
 
     unsigned int instanceExtensionCount = 0;
     if (!SDL_Vulkan_GetInstanceExtensions(params->window, &instanceExtensionCount, nullptr)) {
@@ -542,6 +542,12 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     }
 
     if (m_VkSurface != VK_NULL_HANDLE) {
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+        int maxVideoFps = SDL_max(1, params->frameRate);
+        m_DisplayFps = SDL_max(1, StreamUtils::getDisplayRefreshRate(params->window));
+        m_EffectiveFps = SDL_min(maxVideoFps, m_DisplayFps);
+#endif
+
         if (params->enableVsync) {
             // FIFO mode improves frame pacing compared with Mailbox, especially for
             // platforms like X11 that lack a VSyncSource implementation for Pacer.
@@ -592,22 +598,24 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
         }
 
 #ifdef PLVK_USE_EARLY_RENDER_TO_WAIT
-        SDL_Surface *emptySurface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 0, SDL_PIXELFORMAT_ARGB8888);
-        if (emptySurface == nullptr) {
-            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                         "SDL_CreateRGBSurfaceWithFormat() failed: %s", SDL_GetError());
-            return false;
-        }
+        if (m_VkPresentMode == VK_PRESENT_MODE_FIFO_KHR) {
+            SDL_Surface *emptySurface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 0, SDL_PIXELFORMAT_ARGB8888);
+            if (emptySurface == nullptr) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "SDL_CreateRGBSurfaceWithFormat() failed: %s", SDL_GetError());
+                return false;
+            }
 
-        // emptySurface is owned now by the overlay upload code (even on failure)
-        if (!createOverlay(&m_EmptyOverlay, emptySurface)) {
-            return false;
-        }
+            // emptySurface is owned now by the overlay upload code (even on failure)
+            if (!createOverlay(&m_EmptyOverlay, emptySurface)) {
+                return false;
+            }
 
-        m_EmptyOverlayPart.src = { 0.0f, 0.0f, 1.0f, 1.0f };
-        m_EmptyOverlayPart.dst = { 0.0f, 0.0f, 1.0f, 1.0f };
-        m_EmptyOverlay.num_parts = 1;
-        m_EmptyOverlay.parts = &m_EmptyOverlayPart;
+            m_EmptyOverlayPart.src = { 0.0f, 0.0f, 1.0f, 1.0f };
+            m_EmptyOverlayPart.dst = { 0.0f, 0.0f, 1.0f, 1.0f };
+            m_EmptyOverlay.num_parts = 1;
+            m_EmptyOverlay.parts = &m_EmptyOverlayPart;
+        }
 #endif
     }
 
@@ -920,26 +928,65 @@ bool PlVkRenderer::isSurfacePresentationSupportedByPhysicalDevice(VkPhysicalDevi
     return false;
 }
 
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
 void PlVkRenderer::beginRenderTiming()
 {
-#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
-    m_RenderStartTime = SDL_GetTicks();
-#endif
+    if (shouldMonitorSwapchainDepth()) {
+        m_RenderStartTimeUs = LiGetMicroseconds();
+        m_HasValidWaitTiming = false;
+    }
 }
 
-void PlVkRenderer::endRenderTiming()
+void PlVkRenderer::recordRenderWaitTiming()
 {
-#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
-    // Trigger a switch to triple-buffered mode if our frame presentation time
-    // exceeds 110% of the frame interval for half a second of frames.
-    if (SDL_GetTicks() - m_RenderStartTime > (1100U / m_MaxVideoFps)) {
-        m_DelayedPresents++;
+    if (shouldMonitorSwapchainDepth()) {
+        uint64_t nowUs = LiGetMicroseconds();
+        if (nowUs >= m_RenderStartTimeUs) {
+            m_LastWaitTimeUs = nowUs - m_RenderStartTimeUs;
+            m_HasValidWaitTiming = true;
+        }
+    }
+}
+
+void PlVkRenderer::endRenderTiming(uint64_t renderTimeUs, uint64_t queueDelayUs)
+{
+    if (!shouldMonitorSwapchainDepth() || !m_HasValidWaitTiming) {
+        return;
+    }
+
+    m_HasValidWaitTiming = false;
+
+    // Ignore extreme stalls (e.g., macOS Space switches, window occlusion, or
+    // system sleep causing CAMetalLayer nextDrawable timeouts) so they don't
+    // permanently push us into triple-buffered mode.
+    if (m_LastWaitTimeUs > 250000ULL || renderTimeUs > 250000ULL) {
+        return;
+    }
+
+    uint64_t activeFrameTimeUs = m_LastWaitTimeUs + renderTimeUs;
+    if (activeFrameTimeUs > 250000ULL) {
+        return;
+    }
+
+    // Trigger a switch to triple-buffered mode if our swapchain wait exceeds
+    // 125% of a display refresh, total active frame time (wait + render) exceeds
+    // 102.5% of the effective frame interval, AND a frame has been waiting in
+    // Pacer's queue. Requiring the effective-interval bound avoids false
+    // positives on ProMotion/VRR displays when the configured stream FPS is
+    // below the panel's maximum refresh, while measuring wait + render catches
+    // tight fractional bottlenecks (e.g. 90 FPS @ 165 Hz) regardless of
+    // renderFrame() duration. Weight delayed frames 4:1 against on-time frames
+    // so sustained partial V-Sync miss rates (>20%) still trigger triple buffering.
+    if (m_LastWaitTimeUs > (1250000ULL / m_DisplayFps) &&
+        activeFrameTimeUs > (1025000ULL / m_EffectiveFps) &&
+        queueDelayUs > (500000ULL / m_DisplayFps)) {
+        m_DelayedPresents += 4;
     }
     else if (m_DelayedPresents > 0) {
         m_DelayedPresents--;
     }
-#endif
 }
+#endif
 
 void PlVkRenderer::waitToRender()
 {
@@ -962,6 +1009,13 @@ void PlVkRenderer::waitToRender()
         SDL_PushEvent(&event);
         return;
     }
+
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+    // Start timing before pl_swapchain_swap_buffers() and pl_swapchain_start_frame()
+    // since waiting for GPU completion or presentation fences can absorb part of the
+    // frame wait before the early render triggers MoltenVK's nextDrawable() wait.
+    beginRenderTiming();
+#endif
 
 #ifndef Q_OS_WIN32
     // With libplacebo's Vulkan backend, all swap_buffers does is wait for queued
@@ -992,22 +1046,42 @@ void PlVkRenderer::waitToRender()
         m_HasPendingSwapchainFrame = true;
 
 #ifdef PLVK_USE_EARLY_RENDER_TO_WAIT
-        // This is a workaround for MoltenVK which lazily fetches a drawable when the
-        // swapchain frame is first modified (rather than in pl_swapchain_start_frame()).
-        // By rendering an empty overlay on the swapchain here, we will trigger this wait
-        // in the desired context (before we've latched the next frame to present), rather
-        // than in the renderFrame() path where delays directly increase video latency.
-        pl_frame targetFrame;
-        pl_frame_from_swapchain(&targetFrame, &m_SwapchainFrame);
-        targetFrame.num_overlays = 1;
-        targetFrame.overlays = &m_EmptyOverlay;
+        if (m_VkPresentMode == VK_PRESENT_MODE_FIFO_KHR) {
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+            bool swapchainResized = false;
+            if (shouldMonitorSwapchainDepth()) {
+                swapchainResized = (m_SwapchainFrame.fbo->params.w != m_LastDrawableWidth ||
+                                    m_SwapchainFrame.fbo->params.h != m_LastDrawableHeight);
+                m_LastDrawableWidth = m_SwapchainFrame.fbo->params.w;
+                m_LastDrawableHeight = m_SwapchainFrame.fbo->params.h;
+            }
+#endif
 
-        beginRenderTiming();
-        if (!pl_render_image(m_Renderer, nullptr, &targetFrame, &pl_render_fast_params)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "pl_render_image() failed during render wait");
+            // This is a workaround for MoltenVK which lazily fetches a drawable when the
+            // swapchain frame is first modified (rather than in pl_swapchain_start_frame()).
+            // By rendering an empty overlay on the swapchain here, we will trigger this wait
+            // in the desired context (before we've latched the next frame to present), rather
+            // than in the renderFrame() path where delays directly increase video latency.
+            pl_frame targetFrame;
+            pl_frame_from_swapchain(&targetFrame, &m_SwapchainFrame);
+            targetFrame.num_overlays = 1;
+            targetFrame.overlays = &m_EmptyOverlay;
+
+            if (!pl_render_image(m_Renderer, nullptr, &targetFrame, &pl_render_fast_params)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "pl_render_image() failed during render wait");
+            }
+            else {
+                // Explicitly flush so MoltenVK acquires the next drawable here rather
+                // than deferring until pl_swapchain_submit_frame().
+                pl_gpu_flush(m_Vulkan->gpu);
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+                if (!swapchainResized) {
+                    recordRenderWaitTiming();
+                }
+#endif
+            }
         }
-        endRenderTiming();
 #endif
     }
 }
@@ -1031,6 +1105,17 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     if (!m_HasPendingSwapchainFrame) {
         return;
     }
+
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+    uint64_t renderStartTimeUs = 0;
+    uint64_t queueDelayUs = 0;
+    if (shouldMonitorSwapchainDepth()) {
+        renderStartTimeUs = LiGetMicroseconds();
+        if (frame->pkt_dts > 0 && renderStartTimeUs > (uint64_t)frame->pkt_dts) {
+            queueDelayUs = renderStartTimeUs - (uint64_t)frame->pkt_dts;
+        }
+    }
+#endif
 
     if (!mapAvFrameToPlacebo(frame, &mappedFrame)) {
         // Submit the pending swapchain frame so swapchain state stays consistent
@@ -1124,11 +1209,6 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     targetFrame.crop.x1 = dst.x + dst.w;
     targetFrame.crop.y1 = dst.y + dst.h;
 
-#ifndef PLVK_USE_EARLY_RENDER_TO_WAIT
-    // For PLVK_USE_EARLY_RENDER_TO_WAIT, we already timed our early render in waitToRender()
-    beginRenderTiming();
-#endif
-
     // Render the video image and overlays into the swapchain buffer
     targetFrame.num_overlays = (int)overlays.size();
     targetFrame.overlays = overlays.data();
@@ -1151,24 +1231,35 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
         goto UnmapExit;
     }
 
-#ifndef PLVK_USE_EARLY_RENDER_TO_WAIT
-    endRenderTiming();
-#endif
-
 #ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
-    if (m_DelayedPresents == m_MaxVideoFps / 2 && m_SwapchainDepth < 2) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "Switching to triple-buffered swapchain after delayed presentations");
-        if (!createSwapchain(2)) {
-            // Recreate the renderer
-            SDL_Event event;
-            event.type = SDL_RENDER_DEVICE_RESET;
-            SDL_PushEvent(&event);
-            goto UnmapExit;
+    if (shouldMonitorSwapchainDepth()) {
+        uint64_t renderTimeUs = 0;
+        uint64_t nowUs = LiGetMicroseconds();
+        if (nowUs >= renderStartTimeUs) {
+            renderTimeUs = nowUs - renderStartTimeUs;
         }
 
-        // Restore the swapchain's colorspace from the previous swapchain frame
-        pl_swapchain_colorspace_hint(m_Swapchain, &targetFrame.color);
+        endRenderTiming(renderTimeUs, queueDelayUs);
+
+        if (m_DelayedPresents >= SDL_max(10, m_EffectiveFps * 2)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "Switching to triple-buffered swapchain after delayed presentations "
+                        "(display=%d Hz, effective=%d FPS, wait=%llu us, render=%llu us, queue=%llu us)",
+                        m_DisplayFps, m_EffectiveFps,
+                        (unsigned long long)m_LastWaitTimeUs,
+                        (unsigned long long)renderTimeUs,
+                        (unsigned long long)queueDelayUs);
+            if (!createSwapchain(2)) {
+                // Recreate the renderer
+                SDL_Event event;
+                event.type = SDL_RENDER_DEVICE_RESET;
+                SDL_PushEvent(&event);
+                goto UnmapExit;
+            }
+
+            // Restore the swapchain's colorspace from the previous swapchain frame
+            pl_swapchain_colorspace_hint(m_Swapchain, &targetFrame.color);
+        }
     }
 #endif
 
