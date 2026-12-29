@@ -322,7 +322,14 @@ bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
     m_DisplayFps = StreamUtils::getDisplayRefreshRate(window);
     m_RendererAttributes = m_VsyncRenderer->getRendererAttributes();
 
-    if (enablePacing) {
+    SDL_assert(!(m_RendererAttributes & RENDERER_ATTRIBUTE_SELF_PACING) || m_VsyncRenderer->isRenderThreadSupported());
+
+    if (m_RendererAttributes & RENDERER_ATTRIBUTE_SELF_PACING) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Frame pacing: self-paced by renderer (target %d Hz with %d FPS stream)",
+                    m_DisplayFps, m_MaxVideoFps);
+    }
+    else if (enablePacing) {
         SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                     "Frame pacing: target %d Hz with %d FPS stream",
                     m_DisplayFps, m_MaxVideoFps);
@@ -354,8 +361,6 @@ bool Pacer::initialize(SDL_Window* window, int maxVideoFps, bool enablePacing)
             // immediately like they used to.
             break;
         }
-
-        SDL_assert(m_VsyncSource != nullptr || !(m_RendererAttributes & RENDERER_ATTRIBUTE_FORCE_PACING));
 
         if (m_VsyncSource != nullptr && !m_VsyncSource->initialize(window, m_DisplayFps)) {
             SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
