@@ -180,17 +180,21 @@ public:
         return true;
     }
 
-    virtual void waitToRender() override
+    virtual bool waitToRender() override
     {
         if (m_DisplayLink != nullptr) {
             // Vsync is enabled, so wait for a swap before returning
             SDL_LockMutex(m_VsyncMutex);
-            if (SDL_CondWaitTimeout(m_VsyncPassed, m_VsyncMutex, 100) == SDL_MUTEX_TIMEDOUT) {
+            int err = SDL_CondWaitTimeout(m_VsyncPassed, m_VsyncMutex, 100);
+            SDL_UnlockMutex(m_VsyncMutex);
+            if (err == SDL_MUTEX_TIMEDOUT) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "V-sync wait timed out after 100 ms");
+                return false;
             }
-            SDL_UnlockMutex(m_VsyncMutex);
         }
+
+        return true;
     }
 
     // Caller frees frame after we return

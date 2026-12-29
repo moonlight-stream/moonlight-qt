@@ -721,7 +721,7 @@ void EGLRenderer::cleanupRenderContext()
     SDL_GL_MakeCurrent(m_Window, nullptr);
 }
 
-void EGLRenderer::waitToRender()
+bool EGLRenderer::waitToRender()
 {
     // Ensure our GL context is active on this thread
     // See comment in renderFrame() for more details.
@@ -739,6 +739,8 @@ void EGLRenderer::waitToRender()
         // Use glFinish() if fences aren't available
         glFinish();
     }
+
+    return true;
 }
 
 void EGLRenderer::prepareToRender()

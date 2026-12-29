@@ -184,7 +184,9 @@ int Pacer::renderThread(void* context)
         }
 
         // Wait for the renderer to be ready for the next frame
-        me->m_VsyncRenderer->waitToRender();
+        if (!me->m_VsyncRenderer->waitToRender()) {
+            continue;
+        }
 
         AVFrame* frame;
         {

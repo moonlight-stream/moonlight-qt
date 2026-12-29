@@ -213,9 +213,12 @@ public:
 
     // Called for threaded renderers to allow them to wait prior to us latching
     // the next frame for rendering (as opposed to waiting on buffer swap with
-    // an older frame already queued for display).
-    virtual void waitToRender() {
+    // an older frame already queued for display). Returns false if the renderer
+    // is not yet ready to render and Pacer should retry waiting; implementations
+    // returning false must block or throttle before returning to avoid busy-spinning.
+    virtual bool waitToRender() {
         // Don't wait by default
+        return true;
     }
 
     // Called on the same thread as renderFrame() during destruction of the renderer

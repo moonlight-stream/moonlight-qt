@@ -530,13 +530,15 @@ void VDPAURenderer::renderOverlay(VdpOutputSurface destination, Overlay::Overlay
     }
 }
 
-void VDPAURenderer::waitToRender()
+bool VDPAURenderer::waitToRender()
 {
     VdpOutputSurface chosenSurface = m_OutputSurface[m_NextSurfaceIndex];
 
     // Wait for the next render target surface to be idle before proceeding
     VdpTime pts;
     m_VdpPresentationQueueBlockUntilSurfaceIdle(m_PresentationQueue, chosenSurface, &pts);
+
+    return true;
 }
 
 void VDPAURenderer::renderFrame(AVFrame* frame)

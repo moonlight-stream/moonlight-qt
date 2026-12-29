@@ -988,7 +988,7 @@ void PlVkRenderer::endRenderTiming(uint64_t renderTimeUs, uint64_t queueDelayUs)
 }
 #endif
 
-void PlVkRenderer::waitToRender()
+bool PlVkRenderer::waitToRender()
 {
     // Check if the GPU has failed before doing anything else
     if (pl_gpu_is_failed(m_Vulkan->gpu)) {
@@ -997,7 +997,7 @@ void PlVkRenderer::waitToRender()
         SDL_Event event;
         event.type = SDL_RENDER_DEVICE_RESET;
         SDL_PushEvent(&event);
-        return;
+        return true;
     }
 
     // If a swapchain (re)creation failed, m_Swapchain is NULL. We can't render
@@ -1007,7 +1007,7 @@ void PlVkRenderer::waitToRender()
         SDL_Event event;
         event.type = SDL_RENDER_DEVICE_RESET;
         SDL_PushEvent(&event);
-        return;
+        return true;
     }
 
 #ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
@@ -1033,7 +1033,7 @@ void PlVkRenderer::waitToRender()
     SDL_Vulkan_GetDrawableSize(m_Window, &vkDrawableW, &vkDrawableH);
     if (!pl_swapchain_resize(m_Swapchain, &vkDrawableW, &vkDrawableH)) {
         // Swapchain (re)creation can fail if the window is occluded
-        return;
+        return true;
     }
 
     // Get the next swapchain buffer for rendering. If this fails, renderFrame()
@@ -1084,6 +1084,8 @@ void PlVkRenderer::waitToRender()
         }
 #endif
     }
+
+    return true;
 }
 
 void PlVkRenderer::cleanupRenderContext()
