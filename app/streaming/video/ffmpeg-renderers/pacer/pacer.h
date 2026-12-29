@@ -27,6 +27,11 @@ public:
         SDL_assert(false);
         return false;
     }
+
+    // Called on the thread that renders, immediately before and after
+    // each call to the renderer's renderFrame().
+    virtual void beginRender() {}
+    virtual void endRender() {}
 };
 
 class Pacer
