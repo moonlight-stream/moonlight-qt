@@ -221,6 +221,13 @@ public:
         return true;
     }
 
+    // Called by Pacer under the render lock around renderFrame() with the
+    // LiGetMicroseconds() enqueue timestamp of the oldest frame dropped from
+    // the render queue before dequeuing (or 0 if no older frames were dropped).
+    void notifyRenderQueueBacklog(uint64_t oldestQueuedFrameUs) {
+        m_OldestQueuedFrameUs = oldestQueuedFrameUs;
+    }
+
     // Called on the same thread as renderFrame() during destruction of the renderer
     virtual void cleanupRenderContext() {
         // Nothing
@@ -570,11 +577,26 @@ public:
 #endif
 
 protected:
+    uint64_t getOldestQueuedFrameUs() const {
+        return m_OldestQueuedFrameUs;
+    }
+
+    // Returns the queue delay in microseconds for frame at nowUs, accounting for
+    // any older frames Pacer dropped from the render queue before dequeuing it.
+    uint64_t getFrameQueueDelayUs(const AVFrame* frame, uint64_t nowUs) const {
+        uint64_t enqueueTimeUs = (frame->pkt_dts > 0) ? (uint64_t)frame->pkt_dts : 0;
+        if (m_OldestQueuedFrameUs > 0 && (enqueueTimeUs == 0 || m_OldestQueuedFrameUs < enqueueTimeUs)) {
+            enqueueTimeUs = m_OldestQueuedFrameUs;
+        }
+        return (enqueueTimeUs > 0 && nowUs > enqueueTimeUs) ? (nowUs - enqueueTimeUs) : 0;
+    }
+
     InitFailureReason m_InitFailureReason = InitFailureReason::Unknown;
 
 private:
     RendererType m_Type;
     SDL_mutex* m_RenderLock;
+    uint64_t m_OldestQueuedFrameUs = 0;
 
     // Properties watched by hasFrameFormatChanged()
     int m_LastFrameWidth = 0;

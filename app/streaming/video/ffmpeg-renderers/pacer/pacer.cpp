@@ -99,15 +99,16 @@ void Pacer::renderOnMainThread()
     }
 
     AVFrame* frame = nullptr;
+    int64_t oldestFrameDts = 0;
     {
         QMutexLocker locker(&m_FrameQueueLock);
         if (!m_RenderQueue.isEmpty()) {
-            frame = dequeueFrameForRendering();
+            frame = dequeueFrameForRendering(&oldestFrameDts);
         }
     }
 
     if (frame != nullptr) {
-        renderFrame(frame);
+        renderFrame(frame, oldestFrameDts);
     }
 }
 
@@ -189,6 +190,7 @@ int Pacer::renderThread(void* context)
         }
 
         AVFrame* frame;
+        int64_t oldestFrameDts = 0;
         {
             // Acquire the frame queue lock to protect the queue and
             // the not empty condition
@@ -204,7 +206,7 @@ int Pacer::renderThread(void* context)
                 break;
             }
 
-            frame = me->dequeueFrameForRendering();
+            frame = me->dequeueFrameForRendering(&oldestFrameDts);
             if (me->m_Stopping) {
                 // Exit this thread
                 av_frame_free(&frame);
@@ -215,7 +217,7 @@ int Pacer::renderThread(void* context)
             }
         }
 
-        me->renderFrame(frame);
+        me->renderFrame(frame, oldestFrameDts);
     }
 
     // Stop any further overlay callbacks
@@ -392,12 +394,18 @@ void Pacer::signalVsync()
     m_VsyncSignalled.wakeOne();
 }
 
-AVFrame* Pacer::dequeueFrameForRendering()
+AVFrame* Pacer::dequeueFrameForRendering(int64_t* oldestFrameDts)
 {
     // Caller must hold m_FrameQueueLock and ensure m_RenderQueue is non-empty.
     // Note: This function temporarily releases and re-acquires m_FrameQueueLock
     // while freeing dropped frames.
     SDL_assert(!m_RenderQueue.isEmpty());
+
+    // Capture the oldest queued frame's enqueue timestamp before dropping
+    // excess frames so renderers can still see true queue backlog.
+    if (oldestFrameDts != nullptr) {
+        *oldestFrameDts = m_RenderQueue.head()->pkt_dts;
+    }
 
     int frameDropTarget;
 
@@ -450,7 +458,7 @@ AVFrame* Pacer::dequeueFrameForRendering()
     return m_RenderQueue.dequeue();
 }
 
-void Pacer::renderFrame(AVFrame* frame)
+void Pacer::renderFrame(AVFrame* frame, int64_t oldestFrameDts)
 {
     // Count time spent in Pacer's queues
     uint64_t beforeRender = LiGetMicroseconds();
@@ -458,7 +466,10 @@ void Pacer::renderFrame(AVFrame* frame)
 
     // Render it
     m_VsyncRenderer->acquireRenderLock();
+    m_VsyncRenderer->notifyRenderQueueBacklog(
+        (oldestFrameDts > 0 && oldestFrameDts < frame->pkt_dts) ? (uint64_t)oldestFrameDts : 0);
     m_VsyncRenderer->renderFrame(frame);
+    m_VsyncRenderer->notifyRenderQueueBacklog(0);
     m_VsyncRenderer->releaseRenderLock();
     uint64_t afterRender = LiGetMicroseconds();
 

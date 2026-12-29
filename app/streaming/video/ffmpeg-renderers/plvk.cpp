@@ -1113,9 +1113,7 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     uint64_t queueDelayUs = 0;
     if (shouldMonitorSwapchainDepth()) {
         renderStartTimeUs = LiGetMicroseconds();
-        if (frame->pkt_dts > 0 && renderStartTimeUs > (uint64_t)frame->pkt_dts) {
-            queueDelayUs = renderStartTimeUs - (uint64_t)frame->pkt_dts;
-        }
+        queueDelayUs = getFrameQueueDelayUs(frame, renderStartTimeUs);
     }
 #endif
 

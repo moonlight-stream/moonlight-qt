@@ -53,9 +53,9 @@ private:
 
     void enqueueFrameForRenderingAndUnlock(AVFrame* frame);
 
-    AVFrame* dequeueFrameForRendering();
+    AVFrame* dequeueFrameForRendering(int64_t* oldestFrameDts);
 
-    void renderFrame(AVFrame* frame);
+    void renderFrame(AVFrame* frame, int64_t oldestFrameDts);
 
     void dropFrameForEnqueue(QQueue<AVFrame*>& queue);
 
