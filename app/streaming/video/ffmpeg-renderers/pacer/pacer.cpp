@@ -98,16 +98,16 @@ void Pacer::renderOnMainThread()
         return;
     }
 
-    m_FrameQueueLock.lock();
-
-    if (!m_RenderQueue.isEmpty()) {
-        AVFrame* frame = m_RenderQueue.dequeue();
-        m_FrameQueueLock.unlock();
-
-        renderFrame(frame);
+    AVFrame* frame = nullptr;
+    {
+        QMutexLocker locker(&m_FrameQueueLock);
+        if (!m_RenderQueue.isEmpty()) {
+            frame = dequeueFrameForRendering();
+        }
     }
-    else {
-        m_FrameQueueLock.unlock();
+
+    if (frame != nullptr) {
+        renderFrame(frame);
     }
 }
 
@@ -176,6 +176,13 @@ int Pacer::renderThread(void* context)
     }
 
     for (;;) {
+        {
+            QMutexLocker locker(&me->m_FrameQueueLock);
+            if (me->m_Stopping) {
+                break;
+            }
+        }
+
         // Wait for the renderer to be ready for the next frame
         me->m_VsyncRenderer->waitToRender();
 
@@ -195,7 +202,15 @@ int Pacer::renderThread(void* context)
                 break;
             }
 
-            frame = me->m_RenderQueue.dequeue();
+            frame = me->dequeueFrameForRendering();
+            if (me->m_Stopping) {
+                // Exit this thread
+                av_frame_free(&frame);
+                break;
+            }
+            if (frame == nullptr) {
+                continue;
+            }
         }
 
         me->renderFrame(frame);
@@ -375,6 +390,64 @@ void Pacer::signalVsync()
     m_VsyncSignalled.wakeOne();
 }
 
+AVFrame* Pacer::dequeueFrameForRendering()
+{
+    // Caller must hold m_FrameQueueLock and ensure m_RenderQueue is non-empty.
+    // Note: This function temporarily releases and re-acquires m_FrameQueueLock
+    // while freeing dropped frames.
+    SDL_assert(!m_RenderQueue.isEmpty());
+
+    int frameDropTarget;
+
+    if (m_RendererAttributes & RENDERER_ATTRIBUTE_NO_BUFFERING) {
+        // Renderers that don't buffer any frames and block inside renderFrame()
+        // always have the next frame arrive in m_RenderQueue while presenting.
+        // Drop any older excess frames immediately so we always render the latest
+        // frame without starving.
+        frameDropTarget = 1;
+    }
+    else {
+        frameDropTarget = 1;
+        for (int queueHistoryEntry : std::as_const(m_RenderQueueHistory)) {
+            if (queueHistoryEntry <= 1) {
+                // Be lenient as long as the queue length
+                // resolves before the end of frame history
+                frameDropTarget = 3;
+                break;
+            }
+        }
+
+        // Keep a rolling 500 ms window of render queue history
+        if (m_RenderQueueHistory.count() >= SDL_max(m_MaxVideoFps / 2, 1)) {
+            m_RenderQueueHistory.dequeue();
+        }
+
+        m_RenderQueueHistory.enqueue(m_RenderQueue.count());
+    }
+
+    // Catch up by dropping older frames before dequeuing the frame we'll render
+    while (!m_Stopping && m_RenderQueue.count() > frameDropTarget) {
+        AVFrame* frame = m_RenderQueue.dequeue();
+
+        // Drop the lock while we call av_frame_free()
+        m_FrameQueueLock.unlock();
+        m_VideoStats->pacerDroppedFrames++;
+        av_frame_free(&frame);
+        m_FrameQueueLock.lock();
+    }
+
+    if (m_Stopping) {
+        return nullptr;
+    }
+
+    SDL_assert(!m_RenderQueue.isEmpty());
+    if (m_RenderQueue.isEmpty()) {
+        return nullptr;
+    }
+
+    return m_RenderQueue.dequeue();
+}
+
 void Pacer::renderFrame(AVFrame* frame)
 {
     // Count time spent in Pacer's queues
@@ -395,46 +468,6 @@ void Pacer::renderFrame(AVFrame* frame)
     // to the pool and the decoder tries to write a new frame into it
     std::swap(frame, m_DeferredFreeFrame);
     av_frame_free(&frame);
-
-    // Drop frames if we have too many queued up for a while
-    QMutexLocker frameQueueLocker(&m_FrameQueueLock);
-
-    int frameDropTarget;
-
-    if (m_RendererAttributes & RENDERER_ATTRIBUTE_NO_BUFFERING) {
-        // Renderers that don't buffer any frames but don't support waitToRender() need us to buffer
-        // an extra frame to ensure they don't starve while waiting to present.
-        frameDropTarget = 1;
-    }
-    else {
-        frameDropTarget = 0;
-        for (int queueHistoryEntry : std::as_const(m_RenderQueueHistory)) {
-            if (queueHistoryEntry == 0) {
-                // Be lenient as long as the queue length
-                // resolves before the end of frame history
-                frameDropTarget = 2;
-                break;
-            }
-        }
-
-        // Keep a rolling 500 ms window of render queue history
-        if (m_RenderQueueHistory.count() == m_MaxVideoFps / 2) {
-            m_RenderQueueHistory.dequeue();
-        }
-
-        m_RenderQueueHistory.enqueue(m_RenderQueue.count());
-    }
-
-    // Catch up if we're several frames ahead
-    while (m_RenderQueue.count() > frameDropTarget) {
-        AVFrame* frame = m_RenderQueue.dequeue();
-
-        // Drop the lock while we call av_frame_free()
-        frameQueueLocker.unlock();
-        m_VideoStats->pacerDroppedFrames++;
-        av_frame_free(&frame);
-        frameQueueLocker.relock();
-    }
 }
 
 void Pacer::dropFrameForEnqueue(QQueue<AVFrame*>& queue)

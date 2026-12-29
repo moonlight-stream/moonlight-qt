@@ -53,6 +53,8 @@ private:
 
     void enqueueFrameForRenderingAndUnlock(AVFrame* frame);
 
+    AVFrame* dequeueFrameForRendering();
+
     void renderFrame(AVFrame* frame);
 
     void dropFrameForEnqueue(QQueue<AVFrame*>& queue);
