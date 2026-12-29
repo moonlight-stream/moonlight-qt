@@ -1322,8 +1322,14 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
 
         // Resize our swapchain and reconstruct size-dependent resources
 
-        DXGI_SWAP_CHAIN_DESC1 swapchainDesc;
-        m_SwapChain->GetDesc1(&swapchainDesc);
+        DXGI_SWAP_CHAIN_DESC1 swapchainDesc = {};
+        HRESULT hr = m_SwapChain->GetDesc1(&swapchainDesc);
+        if (FAILED(hr)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "IDXGISwapChain1::GetDesc1() failed: %x",
+                         hr);
+            return false;
+        }
 
         // Lock the context to avoid concurrent decoding use. This is
         // already synchronized with rendering by the render lock, so
@@ -1352,10 +1358,11 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
         SDL_AtomicUnlock(&m_OverlayLock);
 
         // We must release all references to the back buffer
+        m_RenderDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
         m_RenderTargetView.Reset();
         m_RenderDeviceContext->Flush();
 
-        HRESULT hr = m_SwapChain->ResizeBuffers(0, stateInfo->width, stateInfo->height, DXGI_FORMAT_UNKNOWN, swapchainDesc.Flags);
+        hr = m_SwapChain->ResizeBuffers(0, stateInfo->width, stateInfo->height, DXGI_FORMAT_UNKNOWN, swapchainDesc.Flags);
         if (FAILED(hr)) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "IDXGISwapChain::ResizeBuffers() failed: %x",
