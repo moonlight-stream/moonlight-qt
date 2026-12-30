@@ -5,6 +5,7 @@
 #include <QLibraryInfo>
 #include <QSysInfo>
 #include <QThread>
+#include <QtNetwork/qtnetworkglobal.h>
 
 #include "streaming/session.h"
 #include "streaming/streamutils.h"
@@ -92,8 +93,8 @@ SystemProperties::SystemProperties()
     // Assume we can probably launch a browser if we're in a GUI environment
     hasBrowser = hasDesktopEnvironment;
 
-#ifdef HAVE_DISCORD
-    hasDiscordIntegration = true;
+#if QT_CONFIG(localserver)
+    hasDiscordIntegration = hasDesktopEnvironment;
 #else
     hasDiscordIntegration = false;
 #endif
