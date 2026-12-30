@@ -394,6 +394,8 @@ void StreamCommandLineParser::parse(const QStringList &args, StreamingPreference
     QStringList resoOptions = parser.optionNames().filter(resolutionRexExp);
     bool displaySet = !resoOptions.isEmpty();
     if (displaySet) {
+        preferences->nativeResolution = false;
+
         QString name = resoOptions.last();
         if (name == "720") {
             preferences->width  = 1280;

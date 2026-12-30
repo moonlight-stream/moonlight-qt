@@ -119,6 +119,7 @@ public:
     Q_ENUM(CaptureSysKeysMode);
 
     Q_PROPERTY(int width MEMBER width NOTIFY displayModeChanged)
+    Q_PROPERTY(bool nativeResolution MEMBER nativeResolution NOTIFY displayModeChanged)
     Q_PROPERTY(int height MEMBER height NOTIFY displayModeChanged)
     Q_PROPERTY(int fps MEMBER fps NOTIFY displayModeChanged)
     Q_PROPERTY(int bitrateKbps MEMBER bitrateKbps NOTIFY bitrateChanged)
@@ -162,6 +163,7 @@ public:
     // Directly accessible members for preferences
     int width;
     int height;
+    bool nativeResolution;
     int fps;
     int bitrateKbps;
     bool unlockBitrate;
