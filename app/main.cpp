@@ -8,6 +8,7 @@
 #include <QtDebug>
 #include <QNetworkProxy>
 #include <QNetworkProxyFactory>
+#include <QSslConfiguration>
 #include <QFont>
 #include <QCursor>
 #include <QElapsedTimer>
@@ -815,6 +816,13 @@ int main(int argc, char *argv[])
     }
 
     QGuiApplication app(argc, argv);
+
+#ifdef Q_OS_WIN32
+    // Prevent Qt from probing UNIX-style CA directories on Windows
+    QSslConfiguration defaultSslConfig = QSslConfiguration::defaultConfiguration();
+    defaultSslConfig.setCaCertificates(QSslConfiguration::systemCaCertificates());
+    QSslConfiguration::setDefaultConfiguration(defaultSslConfig);
+#endif
 
 #ifdef Q_OS_DARWIN
     // macOS defaults "Keyboard navigation" to text fields and lists only, which
