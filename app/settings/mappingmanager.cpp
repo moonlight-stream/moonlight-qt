@@ -1,7 +1,9 @@
 #include "mappingmanager.h"
 #include "path.h"
 
-#include <QDir>
+#include <QSettings>
+
+#include <utility>
 
 #include "SDL_compat.h"
 
@@ -42,7 +44,11 @@ MappingManager::MappingManager()
             .split('\n', QString::SkipEmptyParts);
         #endif
     for (const QString& sdlMapping : std::as_const(sdlMappings)) {
-        SdlGamepadMapping mapping(sdlMapping);
+        QString trimmed = sdlMapping.trimmed();
+        if (trimmed.isEmpty() || trimmed.startsWith('#')) {
+            continue;
+        }
+        SdlGamepadMapping mapping(trimmed);
         addMapping(mapping);
     }
 
@@ -78,16 +84,17 @@ void MappingManager::applyMappings()
                         "Loaded %d new gamepad mappings",
                         newMappings);
         }
-        else {
-            if (newMappings < 0) {
-                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                             "Error loading gamepad mappings: %s",
-                             SDL_GetError());
-            }
-            else if (newMappings == 0) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "0 new mappings found in gamecontrollerdb.txt. Is it corrupt?");
-            }
+        else if (newMappings < 0) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Error loading gamepad mappings: %s",
+                         SDL_GetError());
+
+            // Try deleting the cached mapping list just in case it's corrupt
+            Path::deleteCacheFile("gamecontrollerdb.txt");
+        }
+        else if (!mappingData.contains("platform:")) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "0 new mappings found in gamecontrollerdb.txt. Is it corrupt?");
 
             // Try deleting the cached mapping list just in case it's corrupt
             Path::deleteCacheFile("gamecontrollerdb.txt");

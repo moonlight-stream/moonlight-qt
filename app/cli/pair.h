@@ -1,10 +1,11 @@
 #pragma once
 
+#include "backend/nvcomputer.h"
+
 #include <QObject>
 #include <QVariant>
 
 class ComputerManager;
-class NvComputer;
 class Session;
 class StreamingPreferences;
 
@@ -33,8 +34,8 @@ signals:
     void success();
 
 private slots:
-    void onComputerFound(NvComputer *computer);
-    void onPairingCompleted(NvComputer *computer, QString error);
+    void onComputerFound(QSharedPointer<NvComputer> computer);
+    void onPairingCompleted(QSharedPointer<NvComputer> computer, QString error);
     void onTimeout();
 
 private:

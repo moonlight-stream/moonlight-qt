@@ -2,11 +2,13 @@
 
 #include "streaming/session.h"
 #include "streaming/streamutils.h"
+#include "utils.h"
 
 // Implementation in plvk_c.c
 #define PL_LIBAV_IMPLEMENTATION 0
 #include <libplacebo/utils/libav.h>
 
+#include <Limelight.h>
 #include <SDL_vulkan.h>
 
 extern "C" {
@@ -14,8 +16,9 @@ extern "C" {
 #include <libavutil/hwcontext_vulkan.h>
 }
 
-#include <vector>
 #include <set>
+#include <string.h>
+#include <vector>
 
 #ifndef VK_KHR_video_decode_av1
 #define VK_KHR_VIDEO_DECODE_AV1_EXTENSION_NAME "VK_KHR_video_decode_av1"
@@ -185,6 +188,7 @@ PlVkRenderer::~PlVkRenderer()
 #ifdef Q_OS_DARWIN
         m_MetalTextureFactory.reset();
 #endif
+        av_buffer_unref(&m_HwDeviceCtx);
         pl_vulkan_destroy(&m_Vulkan);
 
         // This surface was created by SDL, so there's no libplacebo API to destroy it
@@ -192,7 +196,6 @@ PlVkRenderer::~PlVkRenderer()
             fn_vkDestroySurfaceKHR(m_PlVkInstance->instance, m_VkSurface, nullptr);
         }
 
-        av_buffer_unref(&m_HwDeviceCtx);
         pl_vk_inst_destroy(&m_PlVkInstance);
     }
 
@@ -337,14 +340,14 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
 #endif
     }
 
-    if (!isSurfacePresentationSupportedByPhysicalDevice(device)) {
+    if (m_VkSurface != VK_NULL_HANDLE && !isSurfacePresentationSupportedByPhysicalDevice(device)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Vulkan device '%s' does not support presenting on window surface",
                     deviceProps->deviceName);
         return false;
     }
 
-    if (hdrOutputRequired && !isColorSpaceSupportedByPhysicalDevice(device, VK_COLOR_SPACE_HDR10_ST2084_EXT)) {
+    if (m_VkSurface != VK_NULL_HANDLE && hdrOutputRequired && !isColorSpaceSupportedByPhysicalDevice(device, VK_COLOR_SPACE_HDR10_ST2084_EXT)) {
         SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                     "Vulkan device '%s' does not support HDR10 (ST.2084 PQ)",
                     deviceProps->deviceName);
@@ -374,6 +377,41 @@ bool PlVkRenderer::tryInitializeDevice(VkPhysicalDevice device, VkPhysicalDevice
 #endif
         vkParams.extra_queues = VK_QUEUE_FLAG_BITS_MAX_ENUM;
     }
+
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 31, 101) && defined(VK_KHR_internally_synchronized_queues)
+    // libplacebo needs explicit opt-in to use internally synchronized queues, since
+    // it requires cooperation with the app (ex: using vkGetDeviceQueue2). We know
+    // FFmpeg 9.0+ always wants internally synchronized queues if available, so we
+    // will turn it on when supported by the physical device.
+    if (isExtensionSupportedByPhysicalDevice(device, "VK_KHR_internally_synchronized_queues")) {
+        bool internallySynchronizedQueues;
+        if (!Utils::getEnvironmentVariableOverride("PLVK_INT_SYNC_QUEUES", &internallySynchronizedQueues)) {
+#if LIBAVUTIL_VERSION_MAJOR < 62
+            // The Gamescope WSI layer currently breaks apps using internally synchronized queues
+            // (failing to use vkGetDeviceQueue2), so we disable this feature when the Gamescope
+            // WSI layer is enabled. See gamescope#2261 for details.
+            internallySynchronizedQueues = (qEnvironmentVariableIntValue("ENABLE_GAMESCOPE_WSI") == 0 ||
+                                            qEnvironmentVariableIntValue("DISABLE_GAMESCOPE_WSI") == 1);
+#else
+            // We have no choice but to enable it since the queue locking callbacks are gone
+            internallySynchronizedQueues = true;
+#endif
+        }
+
+        static VkPhysicalDeviceInternallySynchronizedQueuesFeaturesKHR featInternalSyncQueues = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_INTERNALLY_SYNCHRONIZED_QUEUES_FEATURES_KHR,
+            nullptr,
+            internallySynchronizedQueues,
+        };
+
+        static const VkPhysicalDeviceFeatures2 features = {
+            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2,
+            (void*)&featInternalSyncQueues,
+        };
+
+        vkParams.features = &features;
+    }
+#endif
 
     {
         // Don't let Qt take DRM master from us during pl_vulkan_create()
@@ -426,7 +464,6 @@ bool PlVkRenderer::isExtensionSupportedByPhysicalDevice(VkPhysicalDevice device,
 bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
 {
     m_Window = params->window;
-    m_MaxVideoFps = params->frameRate;
 
     unsigned int instanceExtensionCount = 0;
     if (!SDL_Vulkan_GetInstanceExtensions(params->window, &instanceExtensionCount, nullptr)) {
@@ -472,7 +509,16 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     POPULATE_FUNCTION(vkGetPhysicalDeviceSurfaceSupportKHR);
     POPULATE_FUNCTION(vkEnumerateDeviceExtensionProperties);
 
-    {
+    bool createSurface = true;
+#ifdef Q_OS_DARWIN
+    // Test-only renderers may be created on a non-main thread, so avoid
+    // calling SDL_Vulkan_CreateSurface() which modifies the Cocoa view hierarchy.
+    if (params->testOnly) {
+        createSurface = false;
+    }
+#endif
+
+    if (createSurface) {
         // Don't let Qt take DRM master from us during SDL_Vulkan_CreateSurface()
         DrmMasterLocker locker;
 
@@ -489,78 +535,89 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     //
     // For HDR streaming, we try to find an HDR-capable Vulkan device first then
     // try another search without the HDR requirement if the first attempt fails.
-    if (!chooseVulkanDevice(params, params->videoFormat & VIDEO_FORMAT_MASK_10BIT) &&
-        (!(params->videoFormat & VIDEO_FORMAT_MASK_10BIT) || !chooseVulkanDevice(params, false))) {
+    bool hdrOutputPreferred = m_VkSurface != VK_NULL_HANDLE && (params->videoFormat & VIDEO_FORMAT_MASK_10BIT);
+    if (!chooseVulkanDevice(params, hdrOutputPreferred) &&
+        (!hdrOutputPreferred || !chooseVulkanDevice(params, false))) {
         return false;
     }
 
-    if (params->enableVsync) {
-        // FIFO mode improves frame pacing compared with Mailbox, especially for
-        // platforms like X11 that lack a VSyncSource implementation for Pacer.
-        m_VkPresentMode = VK_PRESENT_MODE_FIFO_KHR;
-    }
-    else {
-        // We want immediate mode for V-Sync disabled if possible
-        if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_IMMEDIATE_KHR)) {
-            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                        "Using Immediate present mode with V-Sync disabled");
-            m_VkPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+    if (m_VkSurface != VK_NULL_HANDLE) {
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+        int maxVideoFps = SDL_max(1, params->frameRate);
+        m_DisplayFps = SDL_max(1, StreamUtils::getDisplayRefreshRate(params->window));
+        m_EffectiveFps = SDL_min(maxVideoFps, m_DisplayFps);
+#endif
+
+        if (params->enableVsync) {
+            // FIFO mode improves frame pacing compared with Mailbox, especially for
+            // platforms like X11 that lack a VSyncSource implementation for Pacer.
+            m_VkPresentMode = VK_PRESENT_MODE_FIFO_KHR;
         }
         else {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "Immediate present mode is not supported by the Vulkan driver. Latency may be higher than normal with V-Sync disabled.");
-
-            // FIFO Relaxed can tear if the frame is running late
-            if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_FIFO_RELAXED_KHR)) {
+            // We want immediate mode for V-Sync disabled if possible
+            if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_IMMEDIATE_KHR)) {
                 SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Using FIFO Relaxed present mode with V-Sync disabled");
-                m_VkPresentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+                            "Using Immediate present mode with V-Sync disabled");
+                m_VkPresentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
             }
-            // Mailbox at least provides non-blocking behavior
-            else if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_MAILBOX_KHR)) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Using Mailbox present mode with V-Sync disabled");
-                m_VkPresentMode = VK_PRESENT_MODE_MAILBOX_KHR;
-            }
-            // FIFO is always supported
             else {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Using FIFO present mode with V-Sync disabled");
-                m_VkPresentMode = VK_PRESENT_MODE_FIFO_KHR;
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "Immediate present mode is not supported by the Vulkan driver. Latency may be higher than normal with V-Sync disabled.");
+
+                // FIFO Relaxed can tear if the frame is running late
+                if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_FIFO_RELAXED_KHR)) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "Using FIFO Relaxed present mode with V-Sync disabled");
+                    m_VkPresentMode = VK_PRESENT_MODE_FIFO_RELAXED_KHR;
+                }
+                // Mailbox at least provides non-blocking behavior
+                else if (isPresentModeSupportedByPhysicalDevice(m_Vulkan->phys_device, VK_PRESENT_MODE_MAILBOX_KHR)) {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "Using Mailbox present mode with V-Sync disabled");
+                    m_VkPresentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+                }
+                // FIFO is always supported
+                else {
+                    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                                "Using FIFO present mode with V-Sync disabled");
+                    m_VkPresentMode = VK_PRESENT_MODE_FIFO_KHR;
+                }
             }
         }
-    }
 
-    // Start with a swapchain that is double-buffered for lowest display latency
-    if (!createSwapchain(1)) {
-        return false;
-    }
+        // Start with a swapchain that is double-buffered for lowest display latency
+        if (!createSwapchain(1)) {
+            return false;
+        }
 
-    m_Renderer = pl_renderer_create(m_Log, m_Vulkan->gpu);
-    if (m_Renderer == nullptr) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "pl_renderer_create() failed");
-        return false;
-    }
+        m_Renderer = pl_renderer_create(m_Log, m_Vulkan->gpu);
+        if (m_Renderer == nullptr) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "pl_renderer_create() failed");
+            return false;
+        }
 
 #ifdef PLVK_USE_EARLY_RENDER_TO_WAIT
-    SDL_Surface *emptySurface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 0, SDL_PIXELFORMAT_ARGB8888);
-    if (emptySurface == nullptr) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "SDL_CreateRGBSurfaceWithFormat() failed: %s", SDL_GetError());
-        return false;
-    }
+        if (m_VkPresentMode == VK_PRESENT_MODE_FIFO_KHR) {
+            SDL_Surface *emptySurface = SDL_CreateRGBSurfaceWithFormat(0, 1, 1, 0, SDL_PIXELFORMAT_ARGB8888);
+            if (emptySurface == nullptr) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "SDL_CreateRGBSurfaceWithFormat() failed: %s", SDL_GetError());
+                return false;
+            }
 
-    // emptySurface is owned now by the overlay upload code (even on failure)
-    if (!createOverlay(&m_EmptyOverlay, emptySurface)) {
-        return false;
-    }
+            // emptySurface is owned now by the overlay upload code (even on failure)
+            if (!createOverlay(&m_EmptyOverlay, emptySurface)) {
+                return false;
+            }
 
-    m_EmptyOverlayPart.src = { 0.0f, 0.0f, 1.0f, 1.0f };
-    m_EmptyOverlayPart.dst = { 0.0f, 0.0f, 1.0f, 1.0f };
-    m_EmptyOverlay.num_parts = 1;
-    m_EmptyOverlay.parts = &m_EmptyOverlayPart;
+            m_EmptyOverlayPart.src = { 0.0f, 0.0f, 1.0f, 1.0f };
+            m_EmptyOverlayPart.dst = { 0.0f, 0.0f, 1.0f, 1.0f };
+            m_EmptyOverlay.num_parts = 1;
+            m_EmptyOverlay.parts = &m_EmptyOverlayPart;
+        }
 #endif
+    }
 
     // We only need an hwaccel device context if we're going to act as the backend renderer too
     if (m_HwDeviceType == AV_HWDEVICE_TYPE_VULKAN) {
@@ -588,9 +645,14 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
         vkDeviceContext->lock_queue = lockQueue;
         vkDeviceContext->unlock_queue = unlockQueue;
 #endif
+#if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(60, 32, 100) && PL_API_VER >= 387
+        vkDeviceContext->queue_flags = m_Vulkan->queue_graphics.flags;
+#endif
 
         // Populate the device queues for decoding this video format
-        populateQueues(params->videoFormat);
+        if (!populateQueues(params->videoFormat)) {
+            return false;
+        }
 
         int err = av_hwdevice_ctx_init(m_HwDeviceCtx);
         if (err < 0) {
@@ -620,7 +682,7 @@ bool PlVkRenderer::initialize(PDECODER_PARAMETERS params)
     // Set an initial wide colorspace hint to ensure that MoltenVK sets wantsExtendedDynamicRangeContent
     // before we request the first drawable. If we don't do this, our Metal layer ends up stuck in SDR
     // mode even if we later change the colorspace to VK_COLOR_SPACE_HDR10_ST2084_EXT.
-    if (params->videoFormat & VIDEO_FORMAT_MASK_10BIT) {
+    if (m_Swapchain != nullptr && (params->videoFormat & VIDEO_FORMAT_MASK_10BIT)) {
         pl_color_space wideColorspace = {};
         wideColorspace.primaries = PL_COLOR_PRIM_BT_709;
         wideColorspace.transfer = PL_COLOR_TRC_SCRGB;
@@ -753,13 +815,14 @@ bool PlVkRenderer::populateQueues(int videoFormat)
 #if LIBAVUTIL_VERSION_INT >= AV_VERSION_INT(59, 34, 100)
     Q_UNUSED(videoFormat);
 
-    for (uint32_t i = 0; i < queueFamilyCount; i++) {
+    uint32_t maxQf = SDL_min(queueFamilyCount, (uint32_t)SDL_arraysize(vkDeviceContext->qf));
+    for (uint32_t i = 0; i < maxQf; i++) {
         vkDeviceContext->qf[i].idx = i;
         vkDeviceContext->qf[i].num = queueFamilies[i].queueFamilyProperties.queueCount;
         vkDeviceContext->qf[i].flags = (VkQueueFlagBits)queueFamilies[i].queueFamilyProperties.queueFlags;
         vkDeviceContext->qf[i].video_caps = (VkVideoCodecOperationFlagBitsKHR)queueFamilyVideoProps[i].videoCodecOperations;
     }
-    vkDeviceContext->nb_qf = queueFamilyCount;
+    vkDeviceContext->nb_qf = maxQf;
 #else
     vkDeviceContext->queue_family_index = m_Vulkan->queue_graphics.index;
     vkDeviceContext->nb_graphics_queues = m_Vulkan->queue_graphics.count;
@@ -769,6 +832,7 @@ bool PlVkRenderer::populateQueues(int videoFormat)
     vkDeviceContext->nb_comp_queues = m_Vulkan->queue_compute.count;
 
     // Select a video decode queue that is capable of decoding our chosen format
+    vkDeviceContext->queue_family_decode_index = -1;
     for (uint32_t i = 0; i < queueFamilyCount; i++) {
         if (queueFamilies[i].queueFamilyProperties.queueFlags & VK_QUEUE_VIDEO_DECODE_BIT_KHR) {
             if (videoFormat & VIDEO_FORMAT_MASK_H264) {
@@ -864,28 +928,67 @@ bool PlVkRenderer::isSurfacePresentationSupportedByPhysicalDevice(VkPhysicalDevi
     return false;
 }
 
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
 void PlVkRenderer::beginRenderTiming()
 {
-#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
-    m_RenderStartTime = SDL_GetTicks();
-#endif
+    if (shouldMonitorSwapchainDepth()) {
+        m_RenderStartTimeUs = LiGetMicroseconds();
+        m_HasValidWaitTiming = false;
+    }
 }
 
-void PlVkRenderer::endRenderTiming()
+void PlVkRenderer::recordRenderWaitTiming()
 {
-#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
-    // Trigger a switch to triple-buffered mode if our frame presentation time
-    // exceeds 110% of the frame interval for half a second of frames.
-    if (SDL_GetTicks() - m_RenderStartTime > (1100U / m_MaxVideoFps)) {
-        m_DelayedPresents++;
+    if (shouldMonitorSwapchainDepth()) {
+        uint64_t nowUs = LiGetMicroseconds();
+        if (nowUs >= m_RenderStartTimeUs) {
+            m_LastWaitTimeUs = nowUs - m_RenderStartTimeUs;
+            m_HasValidWaitTiming = true;
+        }
+    }
+}
+
+void PlVkRenderer::endRenderTiming(uint64_t renderTimeUs, uint64_t queueDelayUs)
+{
+    if (!shouldMonitorSwapchainDepth() || !m_HasValidWaitTiming) {
+        return;
+    }
+
+    m_HasValidWaitTiming = false;
+
+    // Ignore extreme stalls (e.g., macOS Space switches, window occlusion, or
+    // system sleep causing CAMetalLayer nextDrawable timeouts) so they don't
+    // permanently push us into triple-buffered mode.
+    if (m_LastWaitTimeUs > 250000ULL || renderTimeUs > 250000ULL) {
+        return;
+    }
+
+    uint64_t activeFrameTimeUs = m_LastWaitTimeUs + renderTimeUs;
+    if (activeFrameTimeUs > 250000ULL) {
+        return;
+    }
+
+    // Trigger a switch to triple-buffered mode if our swapchain wait exceeds
+    // 125% of a display refresh, total active frame time (wait + render) exceeds
+    // 102.5% of the effective frame interval, AND a frame has been waiting in
+    // Pacer's queue. Requiring the effective-interval bound avoids false
+    // positives on ProMotion/VRR displays when the configured stream FPS is
+    // below the panel's maximum refresh, while measuring wait + render catches
+    // tight fractional bottlenecks (e.g. 90 FPS @ 165 Hz) regardless of
+    // renderFrame() duration. Weight delayed frames 4:1 against on-time frames
+    // so sustained partial V-Sync miss rates (>20%) still trigger triple buffering.
+    if (m_LastWaitTimeUs > (1250000ULL / m_DisplayFps) &&
+        activeFrameTimeUs > (1025000ULL / m_EffectiveFps) &&
+        queueDelayUs > (500000ULL / m_DisplayFps)) {
+        m_DelayedPresents += 4;
     }
     else if (m_DelayedPresents > 0) {
         m_DelayedPresents--;
     }
-#endif
 }
+#endif
 
-void PlVkRenderer::waitToRender()
+bool PlVkRenderer::waitToRender()
 {
     // Check if the GPU has failed before doing anything else
     if (pl_gpu_is_failed(m_Vulkan->gpu)) {
@@ -894,8 +997,25 @@ void PlVkRenderer::waitToRender()
         SDL_Event event;
         event.type = SDL_RENDER_DEVICE_RESET;
         SDL_PushEvent(&event);
-        return;
+        return true;
     }
+
+    // If a swapchain (re)creation failed, m_Swapchain is NULL. We can't render
+    // or resize it, and a device reset has already been requested, so skip this
+    // frame and let the main thread recreate the renderer.
+    if (m_Swapchain == nullptr) {
+        SDL_Event event;
+        event.type = SDL_RENDER_DEVICE_RESET;
+        SDL_PushEvent(&event);
+        return true;
+    }
+
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+    // Start timing before pl_swapchain_swap_buffers() and pl_swapchain_start_frame()
+    // since waiting for GPU completion or presentation fences can absorb part of the
+    // frame wait before the early render triggers MoltenVK's nextDrawable() wait.
+    beginRenderTiming();
+#endif
 
 #ifndef Q_OS_WIN32
     // With libplacebo's Vulkan backend, all swap_buffers does is wait for queued
@@ -913,7 +1033,7 @@ void PlVkRenderer::waitToRender()
     SDL_Vulkan_GetDrawableSize(m_Window, &vkDrawableW, &vkDrawableH);
     if (!pl_swapchain_resize(m_Swapchain, &vkDrawableW, &vkDrawableH)) {
         // Swapchain (re)creation can fail if the window is occluded
-        return;
+        return true;
     }
 
     // Get the next swapchain buffer for rendering. If this fails, renderFrame()
@@ -926,24 +1046,46 @@ void PlVkRenderer::waitToRender()
         m_HasPendingSwapchainFrame = true;
 
 #ifdef PLVK_USE_EARLY_RENDER_TO_WAIT
-        // This is a workaround for MoltenVK which lazily fetches a drawable when the
-        // swapchain frame is first modified (rather than in pl_swapchain_start_frame()).
-        // By rendering an empty overlay on the swapchain here, we will trigger this wait
-        // in the desired context (before we've latched the next frame to present), rather
-        // than in the renderFrame() path where delays directly increase video latency.
-        pl_frame targetFrame;
-        pl_frame_from_swapchain(&targetFrame, &m_SwapchainFrame);
-        targetFrame.num_overlays = 1;
-        targetFrame.overlays = &m_EmptyOverlay;
+        if (m_VkPresentMode == VK_PRESENT_MODE_FIFO_KHR) {
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+            bool swapchainResized = false;
+            if (shouldMonitorSwapchainDepth()) {
+                swapchainResized = (m_SwapchainFrame.fbo->params.w != m_LastDrawableWidth ||
+                                    m_SwapchainFrame.fbo->params.h != m_LastDrawableHeight);
+                m_LastDrawableWidth = m_SwapchainFrame.fbo->params.w;
+                m_LastDrawableHeight = m_SwapchainFrame.fbo->params.h;
+            }
+#endif
 
-        beginRenderTiming();
-        if (!pl_render_image(m_Renderer, nullptr, &targetFrame, &pl_render_fast_params)) {
-            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                        "pl_render_image() failed during render wait");
+            // This is a workaround for MoltenVK which lazily fetches a drawable when the
+            // swapchain frame is first modified (rather than in pl_swapchain_start_frame()).
+            // By rendering an empty overlay on the swapchain here, we will trigger this wait
+            // in the desired context (before we've latched the next frame to present), rather
+            // than in the renderFrame() path where delays directly increase video latency.
+            pl_frame targetFrame;
+            pl_frame_from_swapchain(&targetFrame, &m_SwapchainFrame);
+            targetFrame.num_overlays = 1;
+            targetFrame.overlays = &m_EmptyOverlay;
+
+            if (!pl_render_image(m_Renderer, nullptr, &targetFrame, &pl_render_fast_params)) {
+                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                            "pl_render_image() failed during render wait");
+            }
+            else {
+                // Explicitly flush so MoltenVK acquires the next drawable here rather
+                // than deferring until pl_swapchain_submit_frame().
+                pl_gpu_flush(m_Vulkan->gpu);
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+                if (!swapchainResized) {
+                    recordRenderWaitTiming();
+                }
+#endif
+            }
         }
-        endRenderTiming();
 #endif
     }
+
+    return true;
 }
 
 void PlVkRenderer::cleanupRenderContext()
@@ -966,28 +1108,26 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
         return;
     }
 
-    if (!mapAvFrameToPlacebo(frame, &mappedFrame)) {
-        // This function logs internally
-        return;
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+    uint64_t renderStartTimeUs = 0;
+    uint64_t queueDelayUs = 0;
+    if (shouldMonitorSwapchainDepth()) {
+        renderStartTimeUs = LiGetMicroseconds();
+        queueDelayUs = getFrameQueueDelayUs(frame, renderStartTimeUs);
     }
-
-    // Adjust the swapchain if the colorspace of incoming frames has changed
-    if (!pl_color_space_equal(&mappedFrame.color, &m_LastColorspace)) {
-        m_LastColorspace = mappedFrame.color;
-        SDL_assert(pl_color_space_equal(&mappedFrame.color, &m_LastColorspace));
-
-#ifdef Q_OS_DARWIN
-        // There is a gamma mismatch on macOS between what libplacebo thinks BT.709
-        // should use and what the Metal layer actually displays. Use sRGB for the
-        // swapchain when the incoming frames are BT.709 as a workaround.
-        if (pl_color_space_equal(&mappedFrame.color, &pl_color_space_bt709)) {
-            pl_swapchain_colorspace_hint(m_Swapchain, &pl_color_space_srgb);
-        }
-        else
 #endif
-        {
-            pl_swapchain_colorspace_hint(m_Swapchain, &mappedFrame.color);
+
+    if (!mapAvFrameToPlacebo(frame, &mappedFrame)) {
+        // Submit the pending swapchain frame so swapchain state stays consistent
+        m_HasPendingSwapchainFrame = false;
+        if (!pl_swapchain_submit_frame(m_Swapchain)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "pl_swapchain_submit_frame() failed");
+            SDL_Event event;
+            event.type = SDL_RENDER_DEVICE_RESET;
+            SDL_PushEvent(&event);
         }
+        return;
     }
 
     // Reserve enough space to avoid allocating under the overlay lock
@@ -1069,11 +1209,6 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
     targetFrame.crop.x1 = dst.x + dst.w;
     targetFrame.crop.y1 = dst.y + dst.h;
 
-#ifndef PLVK_USE_EARLY_RENDER_TO_WAIT
-    // For PLVK_USE_EARLY_RENDER_TO_WAIT, we already timed our early render in waitToRender()
-    beginRenderTiming();
-#endif
-
     // Render the video image and overlays into the swapchain buffer
     targetFrame.num_overlays = (int)overlays.size();
     targetFrame.overlays = overlays.data();
@@ -1096,26 +1231,54 @@ void PlVkRenderer::renderFrame(AVFrame *frame)
         goto UnmapExit;
     }
 
-#ifndef PLVK_USE_EARLY_RENDER_TO_WAIT
-    endRenderTiming();
-#endif
-
 #ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
-    if (m_DelayedPresents == m_MaxVideoFps / 2 && m_SwapchainDepth < 2) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "Switching to triple-buffered swapchain after delayed presentations");
-        if (!createSwapchain(2)) {
-            // Recreate the renderer
-            SDL_Event event;
-            event.type = SDL_RENDER_DEVICE_RESET;
-            SDL_PushEvent(&event);
-            goto UnmapExit;
+    if (shouldMonitorSwapchainDepth()) {
+        uint64_t renderTimeUs = 0;
+        uint64_t nowUs = LiGetMicroseconds();
+        if (nowUs >= renderStartTimeUs) {
+            renderTimeUs = nowUs - renderStartTimeUs;
         }
 
-        // Restore the swapchain's colorspace from the previous swapchain frame
-        pl_swapchain_colorspace_hint(m_Swapchain, &targetFrame.color);
+        endRenderTiming(renderTimeUs, queueDelayUs);
+
+        if (m_DelayedPresents >= SDL_max(10, m_EffectiveFps * 2)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "Switching to triple-buffered swapchain after delayed presentations "
+                        "(display=%d Hz, effective=%d FPS, wait=%llu us, render=%llu us, queue=%llu us)",
+                        m_DisplayFps, m_EffectiveFps,
+                        (unsigned long long)m_LastWaitTimeUs,
+                        (unsigned long long)renderTimeUs,
+                        (unsigned long long)queueDelayUs);
+            if (!createSwapchain(2)) {
+                // Recreate the renderer
+                SDL_Event event;
+                event.type = SDL_RENDER_DEVICE_RESET;
+                SDL_PushEvent(&event);
+                goto UnmapExit;
+            }
+
+            // Reset the cached colorspace so the hint is re-applied to the new swapchain
+            m_LastColorspace = {};
+        }
     }
 #endif
+
+    // Apply the colorspace hint for subsequent frames after submitting the
+    // current frame. The hint takes the lock held from start_frame to submit_frame.
+    if (!pl_color_space_equal(&mappedFrame.color, &m_LastColorspace)) {
+        m_LastColorspace = mappedFrame.color;
+
+#ifdef Q_OS_DARWIN
+        // The Metal layer displays BT.709 with the sRGB gamma curve.
+        if (pl_color_space_equal(&mappedFrame.color, &pl_color_space_bt709)) {
+            pl_swapchain_colorspace_hint(m_Swapchain, &pl_color_space_srgb);
+        }
+        else
+#endif
+        {
+            pl_swapchain_colorspace_hint(m_Swapchain, &mappedFrame.color);
+        }
+    }
 
 #ifdef Q_OS_WIN32
     // On Windows, we swap buffers here instead of waitToRender()

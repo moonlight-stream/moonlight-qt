@@ -18,6 +18,7 @@ public:
     virtual void renderFrame(AVFrame* frame) override;
     virtual void notifyOverlayUpdated(Overlay::OverlayType type) override;
     virtual int getDecoderColorspace() override;
+    virtual int getDecoderColorRange() override;
     virtual int getDecoderCapabilities() override;
 
 private:
@@ -47,10 +48,10 @@ private:
     Microsoft::WRL::ComPtr<IDirect3DSurface9> m_RenderTarget;
     Microsoft::WRL::ComPtr<IDirectXVideoProcessorService> m_ProcService;
     Microsoft::WRL::ComPtr<IDirectXVideoProcessor> m_Processor;
-    DXVA2_ValueRange m_BrightnessRange;
-    DXVA2_ValueRange m_ContrastRange;
-    DXVA2_ValueRange m_HueRange;
-    DXVA2_ValueRange m_SaturationRange;
+    DXVA2_ValueRange m_BrightnessRange {};
+    DXVA2_ValueRange m_ContrastRange {};
+    DXVA2_ValueRange m_HueRange {};
+    DXVA2_ValueRange m_SaturationRange {};
     DXVA2_VideoDesc m_Desc;
     REFERENCE_TIME m_FrameIndex;
     bool m_BlockingPresent;

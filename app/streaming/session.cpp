@@ -28,11 +28,14 @@
 #define SDL_CODE_GAMECONTROLLER_SET_MOTION_EVENT_STATE 103
 #define SDL_CODE_GAMECONTROLLER_SET_CONTROLLER_LED 104
 #define SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS 105
+#define SDL_CODE_CONNECTION_TERMINATED 106
 
 #include <openssl/rand.h>
 
-#include <QtEndian>
 #include <QCoreApplication>
+#include <QReadLocker>
+#include <QRunnable>
+#include <QThread>
 #include <QThreadPool>
 #include <QSvgRenderer>
 #include <QPainter>
@@ -40,6 +43,11 @@
 #include <QGuiApplication>
 #include <QCursor>
 #include <QScreen>
+
+#include <math.h>
+#include <stdarg.h>
+#include <string.h>
+#include <utility>
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 #include <QQuickOpenGLUtils>
@@ -53,7 +61,6 @@ CONNECTION_LISTENER_CALLBACKS Session::k_ConnCallbacks = {
     Session::clStageFailed,
     nullptr,
     Session::clConnectionTerminated,
-    Session::clLogMessage,
     Session::clRumble,
     Session::clConnectionStatusUpdate,
     Session::clSetHdrMode,
@@ -65,6 +72,21 @@ CONNECTION_LISTENER_CALLBACKS Session::k_ConnCallbacks = {
 
 Session* Session::s_ActiveSession;
 QSemaphore Session::s_ActiveSessionSemaphore(1);
+
+static void drainPendingSessionEvents()
+{
+    SDL_Event event;
+    while (SDL_PeepEvents(&event, 1, SDL_GETEVENT, SDL_USEREVENT, SDL_USEREVENT) > 0) {
+        if (event.user.code == SDL_CODE_GAMECONTROLLER_SET_ADAPTIVE_TRIGGERS) {
+            SDL_free(event.user.data2);
+        }
+    }
+
+    SDL_FlushEvent(SDL_QUIT);
+    SDL_FlushEvent(SDL_RENDER_DEVICE_RESET);
+    // SDL_FINGERUP lies between SDL_FINGERDOWN and SDL_FINGERMOTION in SDL_EventType
+    SDL_FlushEvents(SDL_FINGERDOWN, SDL_FINGERMOTION);
+}
 
 void Session::clStageStarting(int stage)
 {
@@ -78,7 +100,9 @@ void Session::clStageFailed(int stage, int errorCode)
 {
     // Perform the port test now, while we're on the async connection thread and not blocking the UI.
     unsigned int portFlags = LiGetPortFlagsFromStage(stage);
-    s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    if (s_ActiveSession->m_Preferences->detectNetworkBlocking && portFlags != 0) {
+        s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    }
 
     char failingPorts[128];
     LiStringifyPortFlags(portFlags, ", ", failingPorts, sizeof(failingPorts));
@@ -87,8 +111,22 @@ void Session::clStageFailed(int stage, int errorCode)
 
 void Session::clConnectionTerminated(int errorCode)
 {
-    unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
-    s_ActiveSession->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                 "Connection terminated: %d",
+                 errorCode);
+
+    // Dispatch termination handling onto the main thread so it is serialized
+    // with session teardown and never dereferences s_ActiveSession off-thread.
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_CONNECTION_TERMINATED;
+    event.user.data1 = reinterpret_cast<void*>(static_cast<intptr_t>(errorCode));
+    SDL_PushEvent(&event);
+}
+
+void Session::handleConnectionTerminated(int errorCode)
+{
+    m_TerminationErrorCode = errorCode;
 
     // Display the termination dialog if this was not intended
     switch (errorCode) {
@@ -96,64 +134,46 @@ void Session::clConnectionTerminated(int errorCode)
         break;
 
     case ML_ERROR_NO_VIDEO_TRAFFIC:
-        s_ActiveSession->m_UnexpectedTermination = true;
+    {
+        m_UnexpectedTermination = true;
 
+        unsigned int portFlags = LiGetPortFlagsFromTerminationErrorCode(errorCode);
         char ports[128];
         SDL_assert(portFlags != 0);
         LiStringifyPortFlags(portFlags, ", ", ports, sizeof(ports));
-        emit s_ActiveSession->displayLaunchError(tr("No video received from host.") + "\n\n"+
-                                                 tr("Check your firewall and port forwarding rules for port(s): %1").arg(ports));
+        emit displayLaunchError(tr("No video received from host.") + "\n\n" +
+                                tr("Check your firewall and port forwarding rules for port(s): %1").arg(ports));
         break;
+    }
 
     case ML_ERROR_NO_VIDEO_FRAME:
-        s_ActiveSession->m_UnexpectedTermination = true;
-        emit s_ActiveSession->displayLaunchError(tr("Your network connection isn't performing well. Reduce your video bitrate setting or try a faster connection."));
+        m_UnexpectedTermination = true;
+        emit displayLaunchError(tr("Your network connection isn't performing well. Reduce your video bitrate setting or try a faster connection."));
         break;
 
     case ML_ERROR_PROTECTED_CONTENT:
     case ML_ERROR_UNEXPECTED_EARLY_TERMINATION:
-        s_ActiveSession->m_UnexpectedTermination = true;
-        emit s_ActiveSession->displayLaunchError(tr("Something went wrong on your host PC when starting the stream.") + "\n\n" +
-                                                 tr("Make sure you don't have any DRM-protected content open on your host PC. You can also try restarting your host PC."));
+        m_UnexpectedTermination = true;
+        emit displayLaunchError(tr("Something went wrong on your host PC when starting the stream.") + "\n\n" +
+                                tr("Make sure you don't have any DRM-protected content open on your host PC. You can also try restarting your host PC."));
         break;
 
     case ML_ERROR_FRAME_CONVERSION:
-        s_ActiveSession->m_UnexpectedTermination = true;
-        emit s_ActiveSession->displayLaunchError(tr("The host PC reported a fatal video encoding error.") + "\n\n" +
-                                                 tr("Try disabling HDR mode, changing the streaming resolution, or changing your host PC's display resolution."));
+        m_UnexpectedTermination = true;
+        emit displayLaunchError(tr("The host PC reported a fatal video encoding error.") + "\n\n" +
+                                tr("Try disabling HDR mode, changing the streaming resolution, or changing your host PC's display resolution."));
         break;
 
     default:
-        s_ActiveSession->m_UnexpectedTermination = true;
+        m_UnexpectedTermination = true;
 
         // We'll assume large errors are hex values
-        bool hexError = qAbs(errorCode) > 1000;
-        emit s_ActiveSession->displayLaunchError(tr("Connection terminated") + "\n\n" +
-                                                 tr("Error code: %1").arg(errorCode, hexError ? 8 : 0, hexError ? 16 : 10, QChar('0')));
+        bool hexError = errorCode < -1000 || errorCode > 1000;
+        emit displayLaunchError(tr("Connection terminated") + "\n\n" +
+                                tr("Error code: %1").arg(hexError ? QString::asprintf("%08x", (unsigned int)errorCode) :
+                                                                    QString::number(errorCode)));
         break;
     }
-
-    SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                 "Connection terminated: %d",
-                 errorCode);
-
-    // Push a quit event to the main loop
-    SDL_Event event;
-    event.type = SDL_QUIT;
-    event.quit.timestamp = SDL_GetTicks();
-    SDL_PushEvent(&event);
-}
-
-void Session::clLogMessage(const char* format, ...)
-{
-    va_list ap;
-
-    va_start(ap, format);
-    SDL_LogMessageV(SDL_LOG_CATEGORY_APPLICATION,
-                    SDL_LOG_PRIORITY_INFO,
-                    format,
-                    ap);
-    va_end(ap);
 }
 
 void Session::clRumble(unsigned short controllerNumber, unsigned short lowFreqMotor, unsigned short highFreqMotor)
@@ -165,7 +185,7 @@ void Session::clRumble(unsigned short controllerNumber, unsigned short lowFreqMo
     rumbleEvent.type = SDL_USEREVENT;
     rumbleEvent.user.code = SDL_CODE_GAMECONTROLLER_RUMBLE;
     rumbleEvent.user.data1 = (void*)(uintptr_t)controllerNumber;
-    rumbleEvent.user.data2 = (void*)(uintptr_t)((lowFreqMotor << 16) | highFreqMotor);
+    rumbleEvent.user.data2 = (void*)(uintptr_t)(((uint32_t)lowFreqMotor << 16) | highFreqMotor);
     SDL_PushEvent(&rumbleEvent);
 }
 
@@ -221,7 +241,7 @@ void Session::clRumbleTriggers(uint16_t controllerNumber, uint16_t leftTrigger, 
     rumbleEvent.type = SDL_USEREVENT;
     rumbleEvent.user.code = SDL_CODE_GAMECONTROLLER_RUMBLE_TRIGGERS;
     rumbleEvent.user.data1 = (void*)(uintptr_t)controllerNumber;
-    rumbleEvent.user.data2 = (void*)(uintptr_t)((leftTrigger << 16) | rightTrigger);
+    rumbleEvent.user.data2 = (void*)(uintptr_t)(((uint32_t)leftTrigger << 16) | rightTrigger);
     SDL_PushEvent(&rumbleEvent);
 }
 
@@ -263,6 +283,9 @@ void Session::clSetAdaptiveTriggers(uint16_t controllerNumber, uint8_t eventFlag
     // Based on the following SDL code:
     // https://github.com/libsdl-org/SDL/blob/120c76c84bbce4c1bfed4e9eb74e10678bd83120/test/testgamecontroller.c#L286-L307
     DualSenseOutputReport *state = (DualSenseOutputReport *) SDL_malloc(sizeof(DualSenseOutputReport));
+    if (state == nullptr) {
+        return;
+    }
     SDL_zero(*state);
     state->validFlag0 = (eventFlags & DS_EFFECT_RIGHT_TRIGGER) | (eventFlags & DS_EFFECT_LEFT_TRIGGER);
     state->rightTriggerEffectType = typeRight;
@@ -271,11 +294,14 @@ void Session::clSetAdaptiveTriggers(uint16_t controllerNumber, uint8_t eventFlag
     SDL_memcpy(state->leftTriggerEffect, left, sizeof(state->leftTriggerEffect));
 
     setControllerLEDEvent.user.data2 = (void *) state;
-    SDL_PushEvent(&setControllerLEDEvent);
+    if (SDL_PushEvent(&setControllerLEDEvent) <= 0) {
+        SDL_free(state);
+    }
 }
 
 
 bool Session::chooseDecoder(StreamingPreferences::VideoDecoderSelection vds,
+                            StreamingPreferences::RendererSelection renderer,
                             SDL_Window* window, int videoFormat, int width, int height,
                             int frameRate, bool enableVsync, bool enableFramePacing, bool testOnly, IVideoDecoder*& chosenDecoder)
 {
@@ -295,6 +321,7 @@ bool Session::chooseDecoder(StreamingPreferences::VideoDecoderSelection vds,
     params.enableFramePacing = enableFramePacing;
     params.testOnly = testOnly;
     params.vds = vds;
+    params.renderer = renderer;
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                 "V-sync %s",
@@ -396,6 +423,7 @@ void Session::getDecoderInfo(SDL_Window* window,
 
     // Try an HEVC Main10 decoder first to see if we have HDR support
     if (chooseDecoder(StreamingPreferences::VDS_FORCE_HARDWARE,
+                      StreamingPreferences::RS_PROBE_ONLY,
                       window, VIDEO_FORMAT_H265_MAIN10, 1920, 1080, 60,
                       false, false, true, decoder)) {
         isHardwareAccelerated = decoder->isHardwareAccelerated();
@@ -409,6 +437,7 @@ void Session::getDecoderInfo(SDL_Window* window,
 
     // Try an AV1 Main10 decoder next to see if we have HDR support
     if (chooseDecoder(StreamingPreferences::VDS_FORCE_HARDWARE,
+                      StreamingPreferences::RS_PROBE_ONLY,
                       window, VIDEO_FORMAT_AV1_MAIN10, 1920, 1080, 60,
                       false, false, true, decoder)) {
         // If we've got a working AV1 Main 10-bit decoder, we'll enable the HDR checkbox
@@ -421,9 +450,11 @@ void Session::getDecoderInfo(SDL_Window* window,
         // If we found no hardware decoders with HDR, check for a renderer
         // that supports HDR rendering with software decoded frames.
         if (chooseDecoder(StreamingPreferences::VDS_FORCE_SOFTWARE,
+                          StreamingPreferences::RS_PROBE_ONLY,
                           window, VIDEO_FORMAT_H265_MAIN10, 1920, 1080, 60,
                           false, false, true, decoder) ||
             chooseDecoder(StreamingPreferences::VDS_FORCE_SOFTWARE,
+                          StreamingPreferences::RS_PROBE_ONLY,
                           window, VIDEO_FORMAT_AV1_MAIN10, 1920, 1080, 60,
                           false, false, true, decoder)) {
             isHdrSupported = decoder->isHdrSupported();
@@ -438,6 +469,7 @@ void Session::getDecoderInfo(SDL_Window* window,
 
     // Try a regular hardware accelerated HEVC decoder now
     if (chooseDecoder(StreamingPreferences::VDS_FORCE_HARDWARE,
+                      StreamingPreferences::RS_PROBE_ONLY,
                       window, VIDEO_FORMAT_H265, 1920, 1080, 60,
                       false, false, true, decoder)) {
         isHardwareAccelerated = decoder->isHardwareAccelerated();
@@ -451,6 +483,7 @@ void Session::getDecoderInfo(SDL_Window* window,
 
 #if 0 // See AV1 comment at the top of this function
     if (chooseDecoder(StreamingPreferences::VDS_FORCE_HARDWARE,
+                      StreamingPreferences::RS_PROBE_ONLY,
                       window, VIDEO_FORMAT_AV1_MAIN8, 1920, 1080, 60,
                       false, false, true, decoder)) {
         isHardwareAccelerated = decoder->isHardwareAccelerated();
@@ -465,6 +498,7 @@ void Session::getDecoderInfo(SDL_Window* window,
     // If we still didn't find a hardware decoder, try H.264 now.
     // This will fall back to software decoding, so it should always work.
     if (chooseDecoder(StreamingPreferences::VDS_AUTO,
+                      StreamingPreferences::RS_PROBE_ONLY,
                       window, VIDEO_FORMAT_H264, 1920, 1080, 60,
                       false, false, true, decoder)) {
         isHardwareAccelerated = decoder->isHardwareAccelerated();
@@ -479,75 +513,98 @@ void Session::getDecoderInfo(SDL_Window* window,
                  "Failed to find ANY working H.264 or HEVC decoder!");
 }
 
-Session::DecoderAvailability
-Session::getDecoderAvailability(SDL_Window* window,
-                                StreamingPreferences::VideoDecoderSelection vds,
-                                int videoFormat, int width, int height, int frameRate)
+enum class DecoderAvailability {
+    None,
+    Software,
+    Hardware,
+};
+
+struct DecoderProperties {
+    int capabilities = 0;
+    int colorSpace = COLORSPACE_REC_601;
+    int colorRange = COLOR_RANGE_LIMITED;
+    bool alwaysFullScreen = false;
+};
+
+static DecoderProperties queryDecoderProperties(IVideoDecoder* decoder)
 {
-    IVideoDecoder* decoder;
-
-    if (!chooseDecoder(vds, window, videoFormat, width, height, frameRate, false, false, true, decoder)) {
-        return DecoderAvailability::None;
-    }
-
-    bool hw = decoder->isHardwareAccelerated();
-
-    delete decoder;
-
-    return hw ? DecoderAvailability::Hardware : DecoderAvailability::Software;
+    DecoderProperties props;
+    props.capabilities = decoder->getDecoderCapabilities();
+    props.colorSpace = decoder->getDecoderColorspace();
+    props.colorRange = decoder->getDecoderColorRange();
+    props.alwaysFullScreen = decoder->isAlwaysFullScreen();
+    return props;
 }
 
-bool Session::populateDecoderProperties(SDL_Window* window)
+enum class CodecFamily {
+    H264,
+    HEVC,
+    AV1,
+};
+
+struct VideoFormatDesc {
+    int videoFormat;
+    int scmBit;
+    CodecFamily family;
+    bool is10Bit;
+    bool isYUV444;
+};
+
+static constexpr VideoFormatDesc k_VideoFormats[] = {
+    { VIDEO_FORMAT_AV1_HIGH10_444,  SCM_AV1_HIGH10_444,  CodecFamily::AV1,  true,  true  },
+    { VIDEO_FORMAT_AV1_MAIN10,      SCM_AV1_MAIN10,      CodecFamily::AV1,  true,  false },
+    { VIDEO_FORMAT_H265_REXT10_444, SCM_HEVC_REXT10_444, CodecFamily::HEVC, true,  true  },
+    { VIDEO_FORMAT_H265_MAIN10,     SCM_HEVC_MAIN10,     CodecFamily::HEVC, true,  false },
+    { VIDEO_FORMAT_AV1_HIGH8_444,   SCM_AV1_HIGH8_444,   CodecFamily::AV1,  false, true  },
+    { VIDEO_FORMAT_AV1_MAIN8,       SCM_AV1_MAIN8,       CodecFamily::AV1,  false, false },
+    { VIDEO_FORMAT_H265_REXT8_444,  SCM_HEVC_REXT8_444,  CodecFamily::HEVC, false, true  },
+    { VIDEO_FORMAT_H265,            SCM_HEVC,            CodecFamily::HEVC, false, false },
+    { VIDEO_FORMAT_H264_HIGH8_444,  SCM_H264_HIGH8_444,  CodecFamily::H264, false, true  },
+    { VIDEO_FORMAT_H264,            SCM_H264,            CodecFamily::H264, false, false },
+};
+
+// Normally hardware that cannot decode HEVC cannot decode AV1 either, except on
+// Windows systems with firmware-disabled HEVC and embedded non-x86 UNIX SoCs
+// (such as RK3588 V4L2) with incomplete HEVC driver support.
+#if defined(Q_OS_WIN32) || (defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN) && !defined(Q_PROCESSOR_X86))
+static constexpr bool k_CanHaveHwAv1WithoutHwHevc = true;
+#else
+static constexpr bool k_CanHaveHwAv1WithoutHwHevc = false;
+#endif
+
+static const VideoFormatDesc* findVideoFormatDesc(CodecFamily family, bool is10Bit, bool isYUV444)
 {
-    IVideoDecoder* decoder;
-
-    if (!chooseDecoder(m_Preferences->videoDecoderSelection,
-                       window,
-                       m_SupportedVideoFormats.first(),
-                       m_StreamConfig.width,
-                       m_StreamConfig.height,
-                       m_StreamConfig.fps,
-                       false, false, true, decoder)) {
-        return false;
+    for (const auto& desc : k_VideoFormats) {
+        if (desc.family == family && desc.is10Bit == is10Bit && desc.isYUV444 == isYUV444) {
+            return &desc;
+        }
     }
-
-    m_VideoCallbacks.capabilities = decoder->getDecoderCapabilities();
-    if (m_VideoCallbacks.capabilities & CAPABILITY_PULL_RENDERER) {
-        // It is an error to pass a push callback when in pull mode
-        m_VideoCallbacks.submitDecodeUnit = nullptr;
-    }
-    else {
-        m_VideoCallbacks.submitDecodeUnit = drSubmitDecodeUnit;
-    }
-
-    if (Utils::getEnvironmentVariableOverride("COLOR_SPACE_OVERRIDE", &m_StreamConfig.colorSpace)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "Using colorspace override: %d",
-                    m_StreamConfig.colorSpace);
-    }
-    else {
-        m_StreamConfig.colorSpace = decoder->getDecoderColorspace();
-    }
-
-    if (Utils::getEnvironmentVariableOverride("COLOR_RANGE_OVERRIDE", &m_StreamConfig.colorRange)) {
-        SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                    "Using color range override: %d",
-                    m_StreamConfig.colorRange);
-    }
-    else {
-        m_StreamConfig.colorRange = decoder->getDecoderColorRange();
-    }
-
-    if (decoder->isAlwaysFullScreen()) {
-        m_IsFullScreen = true;
-    }
-
-    delete decoder;
-
-    return true;
+    return nullptr;
 }
 
-Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *preferences)
+static int mapServerCodecModesToVideoFormats(int serverCodecModes)
+{
+    if (serverCodecModes == 0) {
+        return VIDEO_FORMAT_H264;
+    }
+
+    int mask = 0;
+    int remainingKnownModes = serverCodecModes & (SCM_MASK_H264 | SCM_MASK_HEVC | SCM_MASK_AV1);
+
+    for (const auto& desc : k_VideoFormats) {
+        if (remainingKnownModes & desc.scmBit) {
+            mask |= desc.videoFormat;
+            remainingKnownModes &= ~desc.scmBit;
+        }
+    }
+
+    // Make sure nobody forgets to update k_VideoFormats for new SCM values in supported codec families
+    SDL_assert(remainingKnownModes == 0);
+
+    return mask;
+}
+
+Session::Session(QSharedPointer<NvComputer> computer, NvApp& app, StreamingPreferences *preferences)
     : m_Preferences(preferences ? preferences : StreamingPreferences::get()),
       m_IsFullScreen(m_Preferences->windowMode != StreamingPreferences::WM_WINDOWED || !WMUtils::isRunningDesktopEnvironment()),
       m_Computer(computer),
@@ -558,6 +615,7 @@ Session::Session(NvComputer* computer, NvApp& app, StreamingPreferences *prefere
       m_AudioMuted(false),
       m_QtWindow(nullptr),
       m_UnexpectedTermination(true), // Failure prior to streaming is unexpected
+      m_TerminationErrorCode(0),
       m_InputHandler(nullptr),
       m_MouseEmulationRefCount(0),
       m_FlushingWindowEventsRef(0),
@@ -582,6 +640,11 @@ Session::~Session()
 bool Session::initialize(QQuickWindow* qtWindow)
 {
     m_QtWindow = qtWindow;
+
+    // Wait for any previous session to finish tearing down connection/SDL state
+    // before probing video decoders or SDL audio.
+    s_ActiveSessionSemaphore.acquire();
+    s_ActiveSessionSemaphore.release();
 
 #ifdef Q_OS_DARWIN
     if (qEnvironmentVariableIntValue("I_WANT_BUGGY_FULLSCREEN") == 0) {
@@ -629,6 +692,8 @@ bool Session::initialize(QQuickWindow* qtWindow)
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "SDL_InitSubSystem(SDL_INIT_VIDEO) failed: %s",
                      SDL_GetError());
+        QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
+        deleteLater();
         return false;
     }
 
@@ -643,7 +708,7 @@ bool Session::initialize(QQuickWindow* qtWindow)
     m_StreamConfig.height = m_Preferences->height;
 
     int x, y, width, height;
-    getWindowDimensions(x, y, width, height);
+    getWindowDimensions(m_StreamConfig.width, m_StreamConfig.height, false, x, y, width, height);
 
     // Create a hidden window to use for decoder initialization tests
     SDL_Window* testWindow = StreamUtils::createTestWindow();
@@ -652,11 +717,10 @@ bool Session::initialize(QQuickWindow* qtWindow)
                      "Failed to create window for hardware decode test: %s",
                      SDL_GetError());
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
+        deleteLater();
         return false;
     }
-
-    qInfo() << "Server GPU:" << m_Computer->gpuModel;
-    qInfo() << "Server GFE version:" << m_Computer->gfeVersion;
 
     LiInitializeVideoCallbacks(&m_VideoCallbacks);
     m_VideoCallbacks.setup = drSetup;
@@ -713,169 +777,6 @@ bool Session::initialize(QQuickWindow* qtWindow)
                 "Audio channel mask: %X",
                 CHANNEL_MASK_FROM_AUDIO_CONFIGURATION(m_StreamConfig.audioConfiguration));
 
-    // Start with all codecs and profiles in priority order
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_AV1_HIGH10_444);
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_AV1_MAIN10);
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_H265_REXT10_444);
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_H265_MAIN10);
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_AV1_HIGH8_444);
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_AV1_MAIN8);
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_H265_REXT8_444);
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_H265);
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_H264_HIGH8_444);
-    m_SupportedVideoFormats.append(VIDEO_FORMAT_H264);
-
-    switch (m_Preferences->videoCodecConfig)
-    {
-    case StreamingPreferences::VCC_AUTO:
-    {
-        // Codecs are checked in order of ascending decode complexity to ensure
-        // the the deprioritized list prefers lighter codecs for software decoding
-
-        // H.264 is already the lowest priority codec, so we don't need to do
-        // any probing for deprioritization for it here.
-
-        auto hevcDA = getDecoderAvailability(testWindow,
-                                             m_Preferences->videoDecoderSelection,
-                                             m_Preferences->enableYUV444 ?
-                                                 (m_Preferences->enableHdr ? VIDEO_FORMAT_H265_REXT10_444 : VIDEO_FORMAT_H265_REXT8_444) :
-                                                 (m_Preferences->enableHdr ? VIDEO_FORMAT_H265_MAIN10 : VIDEO_FORMAT_H265),
-                                             m_StreamConfig.width,
-                                             m_StreamConfig.height,
-                                             m_StreamConfig.fps);
-        if (hevcDA == DecoderAvailability::None && m_Preferences->enableHdr) {
-            // Remove all 10-bit HEVC profiles
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_H265 & VIDEO_FORMAT_MASK_10BIT);
-
-            // Check if we have 10-bit AV1 support
-            auto av1DA = getDecoderAvailability(testWindow,
-                                                m_Preferences->videoDecoderSelection,
-                                                m_Preferences->enableYUV444 ? VIDEO_FORMAT_AV1_HIGH10_444 : VIDEO_FORMAT_AV1_MAIN10,
-                                                m_StreamConfig.width,
-                                                m_StreamConfig.height,
-                                                m_StreamConfig.fps);
-            if (av1DA == DecoderAvailability::None) {
-                // Remove all 10-bit AV1 profiles
-                m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_AV1 & VIDEO_FORMAT_MASK_10BIT);
-
-                // There are no available 10-bit profiles, so reprobe for 8-bit HEVC
-                // and we'll proceed as normal for an SDR streaming scenario.
-                SDL_assert(!(m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT));
-                hevcDA = getDecoderAvailability(testWindow,
-                                                m_Preferences->videoDecoderSelection,
-                                                m_Preferences->enableYUV444 ? VIDEO_FORMAT_H265_REXT8_444 : VIDEO_FORMAT_H265,
-                                                m_StreamConfig.width,
-                                                m_StreamConfig.height,
-                                                m_StreamConfig.fps);
-            }
-        }
-
-        if (hevcDA != DecoderAvailability::Hardware) {
-            // Deprioritize HEVC unless the user forced software decoding and enabled HDR.
-            // We need HEVC in that case because we cannot support 10-bit content with H.264,
-            // which would ordinarily be prioritized for software decoding performance.
-            if (m_Preferences->videoDecoderSelection != StreamingPreferences::VDS_FORCE_SOFTWARE || !m_Preferences->enableHdr) {
-                m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_H265);
-            }
-        }
-
-        // Deprioritize AV1 unless we can't hardware decode HEVC, and have HDR enabled
-        // or we're on Windows or a non-x86 Linux/BSD.
-        //
-        // Normally, we'd assume hardware that can't decode HEVC definitely can't decode
-        // AV1 either, and we wouldn't even bother probing for AV1 support. However, some
-        // Windows business systems have HEVC support disabled in firmware from the factory,
-        // yet they can still decode AV1 in hardware. To avoid falling back to H.264 on
-        // these systems, we don't deprioritize AV1. This firmware-based HEVC licensing
-        // behavior seems to be unique to Windows, and Linux on the same system is able
-        // to decode HEVC in hardware normally using VAAPI.
-        // https://www.reddit.com/r/GeForceNOW/comments/1omsckt/psa_be_wary_of_purchasing_dell_computers_with/
-        //
-        // Some embedded Linux platforms have incomplete V4L2 decoding support which can
-        // lead to unusual cases where a system might support H.264 and AV1 but not HEVC,
-        // even if the underlying hardware supports all three. RK3588 is an example of
-        // such a SoC. To handle this situation, we will also probe for AV1 if we're on
-        // a non-x86 non-macOS UNIX system.
-        //
-        // We want to keep AV1 at the top of the list for HDR with software decoding
-        // because dav1d is higher performance than FFmpeg's HEVC software decoder.
-        if (hevcDA == DecoderAvailability::Hardware
-#if !defined(Q_OS_WIN32) && (!(defined(Q_OS_UNIX) && !defined(Q_OS_DARWIN)) || defined(Q_PROCESSOR_X86))
-            || !m_Preferences->enableHdr
-#endif
-            ) {
-            m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
-        }
-        else if (!m_Preferences->enableHdr &&
-                   getDecoderAvailability(testWindow,
-                                          m_Preferences->videoDecoderSelection,
-                                          m_Preferences->enableYUV444 ? VIDEO_FORMAT_AV1_HIGH8_444 : VIDEO_FORMAT_AV1_MAIN8,
-                                          m_StreamConfig.width,
-                                          m_StreamConfig.height,
-                                          m_StreamConfig.fps) != DecoderAvailability::Hardware) {
-            m_SupportedVideoFormats.deprioritizeByMask(VIDEO_FORMAT_MASK_AV1);
-        }
-
-#ifdef Q_OS_DARWIN
-        {
-            // Prior to GFE 3.11, GFE did not allow us to constrain
-            // the number of reference frames, so we have to fixup the SPS
-            // to allow decoding via VideoToolbox on macOS. Since we don't
-            // have fixup code for HEVC, just avoid it if GFE is too old.
-            QVector<int> gfeVersion = NvHTTP::parseQuad(m_Computer->gfeVersion);
-            if (gfeVersion.isEmpty() || // Very old versions don't have GfeVersion at all
-                    gfeVersion[0] < 3 ||
-                    (gfeVersion[0] == 3 && gfeVersion[1] < 11)) {
-                SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
-                            "Disabling HEVC on macOS due to old GFE version");
-                m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_H265);
-            }
-        }
-#endif
-        break;
-    }
-    case StreamingPreferences::VCC_FORCE_H264:
-        m_SupportedVideoFormats.removeByMask(~VIDEO_FORMAT_MASK_H264);
-        break;
-    case StreamingPreferences::VCC_FORCE_HEVC:
-    case StreamingPreferences::VCC_FORCE_HEVC_HDR_DEPRECATED:
-        m_SupportedVideoFormats.removeByMask(~VIDEO_FORMAT_MASK_H265);
-        break;
-    case StreamingPreferences::VCC_FORCE_AV1:
-        // We'll try to fall back to HEVC first if AV1 fails. We'd rather not fall back
-        // straight to H.264 if the user asked for AV1 and the host doesn't support it.
-        m_SupportedVideoFormats.removeByMask(~(VIDEO_FORMAT_MASK_AV1 | VIDEO_FORMAT_MASK_H265));
-        break;
-    }
-
-    // NB: Since deprioritization puts codecs in reverse order (at the bottom of the list),
-    // we want to deprioritize for the most critical attributes last to ensure they are the
-    // lowest priority codecs during server negotiation. Here we do that with YUV 4:4:4 and
-    // HDR to ensure we never pick a codec profile that doesn't meet the user's requirement
-    // if we can avoid it.
-
-    // Mask off YUV 4:4:4 codecs if the option is not enabled
-    if (!m_Preferences->enableYUV444) {
-        m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_YUV444);
-    }
-    else {
-        // Deprioritize YUV 4:2:0 codecs if the user wants YUV 4:4:4
-        //
-        // NB: Since this happens first before deprioritizing HDR, we will
-        // pick a YUV 4:4:4 profile instead of a 10-bit profile if they
-        // aren't both available together for any codec.
-        m_SupportedVideoFormats.deprioritizeByMask(~VIDEO_FORMAT_MASK_YUV444);
-    }
-
-    // Mask off 10-bit codecs if HDR is not enabled
-    if (!m_Preferences->enableHdr) {
-        m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
-    }
-    else {
-        // Deprioritize 8-bit codecs if HDR is enabled
-        m_SupportedVideoFormats.deprioritizeByMask(~VIDEO_FORMAT_MASK_10BIT);
-    }
-
     switch (m_Preferences->windowMode)
     {
     default:
@@ -920,23 +821,16 @@ bool Session::initialize(QQuickWindow* qtWindow)
     }
 #endif
 
-    // Check for validation errors/warnings and emit
-    // signals for them, if appropriate
+    // Check for validation errors/warnings, finalize m_StreamConfig,
+    // and populate decoder-dependent properties.
     bool ret = validateLaunch(testWindow);
-
-    if (ret) {
-        // Video format is now locked in
-        m_StreamConfig.supportedVideoFormats = m_SupportedVideoFormats.front();
-
-        // Populate decoder-dependent properties.
-        // Must be done after validateLaunch() since m_StreamConfig is finalized.
-        ret = populateDecoderProperties(testWindow);
-    }
 
     SDL_DestroyWindow(testWindow);
 
     if (!ret) {
         SDL_QuitSubSystem(SDL_INIT_VIDEO);
+        QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
+        deleteLater();
         return false;
     }
 
@@ -954,214 +848,454 @@ void Session::emitLaunchWarning(QString text)
 
 bool Session::validateLaunch(SDL_Window* testWindow)
 {
-    if (!m_Computer->isSupportedServerVersion) {
-        emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.").arg(m_Computer->name));
+    QString computerName;
+    QString gpuModel;
+    QString gfeVersion;
+    int serverCodecModeSupport = 0;
+    int maxLumaPixelsHEVC = 0;
+    bool isSupportedServerVersion = false;
+    bool isNvidiaServerSoftware = false;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        computerName = m_Computer->name;
+        gpuModel = m_Computer->gpuModel;
+        gfeVersion = m_Computer->gfeVersion;
+        serverCodecModeSupport = m_Computer->serverCodecModeSupport;
+        maxLumaPixelsHEVC = m_Computer->maxLumaPixelsHEVC;
+        isSupportedServerVersion = m_Computer->isSupportedServerVersion;
+        isNvidiaServerSoftware = m_Computer->isNvidiaServerSoftware;
+    }
+
+    qInfo() << "Server GPU:" << gpuModel;
+    qInfo() << "Server GFE version:" << gfeVersion;
+
+    if (!isSupportedServerVersion) {
+        emit displayLaunchError(tr("The version of GeForce Experience on %1 is not supported by this build of Moonlight. You must update Moonlight to stream from %1.").arg(computerName));
         return false;
     }
 
-    if (m_Preferences->absoluteMouseMode && !m_App.isAppCollectorGame) {
+    if (m_Preferences->absoluteMouseMode && (!m_App.isAppCollectorGame || !isNvidiaServerSoftware)) {
         emitLaunchWarning(tr("Your selection to enable remote desktop mouse mode may cause problems in games."));
     }
 
-    if (m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_SOFTWARE) {
-        emitLaunchWarning(tr("Your settings selection to force software decoding may cause poor streaming performance."));
+    int hostFormats = mapServerCodecModesToVideoFormats(serverCodecModeSupport);
+    if (maxLumaPixelsHEVC == 0) {
+        hostFormats &= ~VIDEO_FORMAT_MASK_H265;
     }
 
-    if (m_SupportedVideoFormats & VIDEO_FORMAT_MASK_AV1) {
-        if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_MASK_AV1) == 0) {
-            if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1) {
-                emitLaunchWarning(tr("Your host software or GPU doesn't support encoding AV1."));
-            }
-
-            // Moonlight-common-c will handle this case already, but we want
-            // to set this explicitly here so we can do our hardware acceleration
-            // check below.
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_AV1);
+    // NVENC will fail to initialize when any dimension exceeds 4096 using:
+    // - H.264 on all versions of NVENC
+    // - HEVC prior to Pascal
+    //
+    // However, if we aren't using Nvidia hosting software, don't assume anything about
+    // encoding capabilities by using HEVC Main 10 support. It will likely be wrong.
+    if ((m_StreamConfig.width > 4096 || m_StreamConfig.height > 4096) && isNvidiaServerSoftware) {
+        // Pascal added support for 8K HEVC encoding support. Maxwell 2 could encode HEVC but only up to 4K.
+        // We can't directly identify Pascal, but we can look for HEVC Main10 which was added in the same generation.
+        if (maxLumaPixelsHEVC == 0 || !(serverCodecModeSupport & SCM_HEVC_MAIN10)) {
+            emit displayLaunchError(tr("Your host PC's GPU doesn't support streaming video resolutions over 4K."));
+            return false;
         }
-        else {
-            if (!m_Preferences->enableHdr && // HDR is checked below
-                 m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_AUTO && // Force hardware decoding checked below
-                 m_Preferences->videoCodecConfig != StreamingPreferences::VCC_AUTO && // Auto VCC is already checked in initialize()
-                 getDecoderAvailability(testWindow,
-                                        m_Preferences->videoDecoderSelection,
-                                        VIDEO_FORMAT_AV1_MAIN8,
-                                        m_StreamConfig.width,
-                                        m_StreamConfig.height,
-                                        m_StreamConfig.fps) != DecoderAvailability::Hardware) {
-                emitLaunchWarning(tr("Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance."));
-            }
 
-            if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1) {
-                m_SupportedVideoFormats.removeByMask(~VIDEO_FORMAT_MASK_AV1);
-            }
-        }
+        hostFormats &= ~VIDEO_FORMAT_MASK_H264;
     }
 
-    if (m_SupportedVideoFormats & VIDEO_FORMAT_MASK_H265) {
-        if (m_Computer->maxLumaPixelsHEVC == 0) {
-            if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_HEVC) {
-                emitLaunchWarning(tr("Your host PC doesn't support encoding HEVC."));
-            }
-
-            // Moonlight-common-c will handle this case already, but we want
-            // to set this explicitly here so we can do our hardware acceleration
-            // check below.
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_H265);
-        }
-        else {
-            if (!m_Preferences->enableHdr && // HDR is checked below
-                 m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_AUTO && // Force hardware decoding checked below
-                 m_Preferences->videoCodecConfig != StreamingPreferences::VCC_AUTO && // Auto VCC is already checked in initialize()
-                 getDecoderAvailability(testWindow,
-                                        m_Preferences->videoDecoderSelection,
-                                        VIDEO_FORMAT_H265,
-                                        m_StreamConfig.width,
-                                        m_StreamConfig.height,
-                                        m_StreamConfig.fps) != DecoderAvailability::Hardware) {
-                emitLaunchWarning(tr("Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance."));
-            }
-
-            if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_HEVC) {
-                m_SupportedVideoFormats.removeByMask(~VIDEO_FORMAT_MASK_H265);
-            }
-        }
+    int attrAllowedMask = ~0;
+    if (!m_Preferences->enableHdr) {
+        attrAllowedMask &= ~VIDEO_FORMAT_MASK_10BIT;
+    }
+    if (!m_Preferences->enableYUV444) {
+        attrAllowedMask &= ~VIDEO_FORMAT_MASK_YUV444;
     }
 
-    if (!(m_SupportedVideoFormats & ~VIDEO_FORMAT_MASK_H264) &&
-            m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_AUTO &&
-            getDecoderAvailability(testWindow,
-                                   m_Preferences->videoDecoderSelection,
-                                   VIDEO_FORMAT_H264,
-                                   m_StreamConfig.width,
-                                   m_StreamConfig.height,
-                                   m_StreamConfig.fps) != DecoderAvailability::Hardware) {
+    int allowedCodecMask = 0;
+    switch (m_Preferences->videoCodecConfig) {
+    default:
+        SDL_assert(false);
+        // Fall through
+    case StreamingPreferences::VCC_AUTO:
+        allowedCodecMask = VIDEO_FORMAT_MASK_AV1 | VIDEO_FORMAT_MASK_H265 | VIDEO_FORMAT_MASK_H264;
+        break;
 
-        if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_H264) {
-            emitLaunchWarning(tr("Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance."));
+    case StreamingPreferences::VCC_FORCE_H264:
+        allowedCodecMask = VIDEO_FORMAT_MASK_H264;
+        break;
+
+    case StreamingPreferences::VCC_FORCE_HEVC:
+    case StreamingPreferences::VCC_FORCE_HEVC_HDR_DEPRECATED:
+        if (hostFormats & attrAllowedMask & VIDEO_FORMAT_MASK_H265) {
+            allowedCodecMask = VIDEO_FORMAT_MASK_H265;
         }
         else {
-            if (m_Computer->maxLumaPixelsHEVC == 0 &&
-                    getDecoderAvailability(testWindow,
-                                           m_Preferences->videoDecoderSelection,
-                                           VIDEO_FORMAT_H265,
-                                           m_StreamConfig.width,
-                                           m_StreamConfig.height,
-                                           m_StreamConfig.fps) == DecoderAvailability::Hardware) {
-                emitLaunchWarning(tr("Your host PC and client PC don't support the same video codecs. This may cause poor streaming performance."));
+            emitLaunchWarning(tr("Your host PC doesn't support encoding HEVC."));
+            allowedCodecMask = VIDEO_FORMAT_MASK_H264;
+        }
+        break;
+
+    case StreamingPreferences::VCC_FORCE_AV1:
+        if (hostFormats & attrAllowedMask & VIDEO_FORMAT_MASK_AV1) {
+            allowedCodecMask = VIDEO_FORMAT_MASK_AV1;
+        }
+        else {
+            emitLaunchWarning(tr("Your host software or GPU doesn't support encoding AV1."));
+            // Try to fall back to HEVC first before H.264 if the host doesn't support AV1
+            allowedCodecMask = VIDEO_FORMAT_MASK_H265 | VIDEO_FORMAT_MASK_H264;
+        }
+        break;
+    }
+
+    const int candidateMask = hostFormats & allowedCodecMask & attrAllowedMask;
+    if ((m_StreamConfig.width > 4096 || m_StreamConfig.height > 4096) &&
+        isNvidiaServerSoftware &&
+        candidateMask == 0) {
+        emit displayLaunchError(tr("Video resolutions over 4K are not supported by the H.264 codec."));
+        return false;
+    }
+
+#ifdef Q_OS_DARWIN
+    // On macOS, probing with RS_PROBE_ONLY uses VTMetalRenderer so we get fast probing
+    // and VTBaseRenderer::checkDecoderCapabilities() without spinning up MoltenVK for
+    // every candidate. Metal and AVSampleBufferDisplayLayer are already cheap to probe
+    // and run checkDecoderCapabilities(), so use them directly when explicitly selected.
+    const bool probeUsesRealRenderer =
+        (m_Preferences->rendererSelection == StreamingPreferences::RS_METAL ||
+         m_Preferences->rendererSelection == StreamingPreferences::RS_AVSBDL);
+#else
+    // Renderer selection is macOS-only, so probing with the real renderer selection
+    // produces the exact decoder properties we need without a second initialization.
+    const bool probeUsesRealRenderer = true;
+#endif
+    const StreamingPreferences::RendererSelection probeRenderer =
+        probeUsesRealRenderer ? m_Preferences->rendererSelection : StreamingPreferences::RS_PROBE_ONLY;
+
+    struct ProbeCacheEntry {
+        bool probed = false;
+        DecoderAvailability availability = DecoderAvailability::None;
+        DecoderProperties properties;
+    };
+    ProbeCacheEntry probeCache[SDL_arraysize(k_VideoFormats)];
+
+    auto findProbeEntry = [&](int videoFormat) -> ProbeCacheEntry* {
+        for (size_t i = 0; i < SDL_arraysize(k_VideoFormats); i++) {
+            if (k_VideoFormats[i].videoFormat == videoFormat) {
+                return &probeCache[i];
+            }
+        }
+        SDL_assert(false);
+        return nullptr;
+    };
+
+    auto probeFormatEntry = [&](int videoFormat) -> const ProbeCacheEntry& {
+        ProbeCacheEntry* entry = findProbeEntry(videoFormat);
+        if (entry == nullptr) {
+            static const ProbeCacheEntry k_EmptyEntry = {};
+            return k_EmptyEntry;
+        }
+        if (!entry->probed) {
+            IVideoDecoder* decoder = nullptr;
+            if (chooseDecoder(m_Preferences->videoDecoderSelection,
+                              probeRenderer,
+                              testWindow,
+                              videoFormat,
+                              m_StreamConfig.width,
+                              m_StreamConfig.height,
+                              m_StreamConfig.fps,
+                              false, false, true, decoder)) {
+                entry->availability = decoder->isHardwareAccelerated() ?
+                    DecoderAvailability::Hardware : DecoderAvailability::Software;
+                entry->properties = queryDecoderProperties(decoder);
+                delete decoder;
             }
             else {
-                emitLaunchWarning(tr("Your client GPU doesn't support H.264 decoding. This may cause poor streaming performance."));
+                entry->availability = DecoderAvailability::None;
             }
+            entry->probed = true;
         }
-    }
+        return *entry;
+    };
 
-    if (m_Preferences->enableHdr) {
-        if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_H264) {
-            emitLaunchWarning(tr("HDR is not supported using the H.264 codec."));
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
-        }
-        else if (!(m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT)) {
-            emitLaunchWarning(tr("This PC's GPU doesn't support 10-bit HEVC or AV1 decoding for HDR streaming."));
-        }
-        // Check that the server GPU supports HDR
-        else if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_MASK_10BIT) == 0) {
-            emitLaunchWarning(tr("Your host PC doesn't support HDR streaming."));
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
-        }
-        else if (m_Preferences->videoCodecConfig != StreamingPreferences::VCC_AUTO) { // Auto was already checked during init
-            bool displayedHdrSoftwareDecodeWarning = false;
+    auto probeFormat = [&](int videoFormat) -> DecoderAvailability {
+        return probeFormatEntry(videoFormat).availability;
+    };
 
-            // Check that the available HDR-capable codecs on the client and server are compatible
-            if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_AV1_MAIN10)) {
-                auto da = getDecoderAvailability(testWindow,
-                                                 m_Preferences->videoDecoderSelection,
-                                                 VIDEO_FORMAT_AV1_MAIN10,
-                                                 m_StreamConfig.width,
-                                                 m_StreamConfig.height,
-                                                 m_StreamConfig.fps);
-                if (da == DecoderAvailability::None) {
-                    emitLaunchWarning(tr("This PC's GPU doesn't support AV1 Main10 decoding for HDR streaming."));
-                    m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_AV1_MAIN10);
-                }
-                else if (da == DecoderAvailability::Software &&
-                           m_Preferences->videoDecoderSelection != StreamingPreferences::VDS_FORCE_SOFTWARE &&
-                           !displayedHdrSoftwareDecodeWarning) {
-                    emitLaunchWarning(tr("Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance."));
-                    displayedHdrSoftwareDecodeWarning = true;
-                }
+    auto isPlayable = [&](DecoderAvailability da) -> bool {
+        if (m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE) {
+            return da == DecoderAvailability::Hardware;
+        }
+        return da != DecoderAvailability::None;
+    };
+
+    auto emitDecoderLaunchError = [this](bool missingHwDecode) {
+        if (missingHwDecode) {
+            if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_AUTO) {
+                emit displayLaunchError(tr("Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC's GPU."));
             }
-            if (m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport & SCM_HEVC_MAIN10)) {
-                auto da = getDecoderAvailability(testWindow,
-                                                 m_Preferences->videoDecoderSelection,
-                                                 VIDEO_FORMAT_H265_MAIN10,
-                                                 m_StreamConfig.width,
-                                                 m_StreamConfig.height,
-                                                 m_StreamConfig.fps);
-                if (da == DecoderAvailability::None) {
-                    emitLaunchWarning(tr("This PC's GPU doesn't support HEVC Main10 decoding for HDR streaming."));
-                    m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_H265_MAIN10);
-                }
-                else if (da == DecoderAvailability::Software &&
-                         m_Preferences->videoDecoderSelection != StreamingPreferences::VDS_FORCE_SOFTWARE &&
-                         !displayedHdrSoftwareDecodeWarning) {
-                    emitLaunchWarning(tr("Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance."));
-                    displayedHdrSoftwareDecodeWarning = true;
-                }
+            else {
+                emit displayLaunchError(tr("Your codec selection and force hardware decoding setting are not compatible. This PC's GPU lacks support for decoding your chosen codec."));
             }
-        }
-
-        // Check for compatibility between server and client codecs
-        if ((m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) && // Ignore this check if we already failed one above
-            !(m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport) & VIDEO_FORMAT_MASK_10BIT)) {
-            emitLaunchWarning(tr("Your host PC and client PC don't support the same HDR video codecs."));
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_10BIT);
-        }
-    }
-
-    if (m_Preferences->enableYUV444) {
-        if (!(m_Computer->serverCodecModeSupport & SCM_MASK_YUV444)) {
-            emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming."));
-            m_SupportedVideoFormats.removeByMask(VIDEO_FORMAT_MASK_YUV444);
         }
         else {
-            m_SupportedVideoFormats.removeByMask(~m_SupportedVideoFormats.maskByServerCodecModes(m_Computer->serverCodecModeSupport));
+            emit displayLaunchError(tr("Unable to initialize video decoder. Please check your streaming settings and try again."));
+        }
+    };
 
-            if (!m_SupportedVideoFormats.isEmpty() &&
-                !(m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444)) {
-                emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming for selected video codec."));
+    auto applyDecoderProperties = [this](const DecoderProperties& props) {
+        m_VideoCallbacks.capabilities = props.capabilities;
+        if (m_VideoCallbacks.capabilities & CAPABILITY_PULL_RENDERER) {
+            // It is an error to pass a push callback when in pull mode
+            m_VideoCallbacks.submitDecodeUnit = nullptr;
+        }
+        else {
+            m_VideoCallbacks.submitDecodeUnit = drSubmitDecodeUnit;
+        }
+
+        if (Utils::getEnvironmentVariableOverride("COLOR_SPACE_OVERRIDE", &m_StreamConfig.colorSpace)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "Using colorspace override: %d",
+                        m_StreamConfig.colorSpace);
+        }
+        else {
+            m_StreamConfig.colorSpace = props.colorSpace;
+        }
+
+        if (Utils::getEnvironmentVariableOverride("COLOR_RANGE_OVERRIDE", &m_StreamConfig.colorRange)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "Using color range override: %d",
+                        m_StreamConfig.colorRange);
+        }
+        else {
+            m_StreamConfig.colorRange = props.colorRange;
+        }
+
+        if (props.alwaysFullScreen) {
+            m_IsFullScreen = true;
+        }
+    };
+
+    struct AttributeTier {
+        bool is10Bit;
+        bool isYUV444;
+    };
+    AttributeTier tiers[4];
+    int tierCount = 0;
+    if (m_Preferences->enableHdr && m_Preferences->enableYUV444) {
+        tiers[tierCount++] = { true, true };
+    }
+    if (m_Preferences->enableHdr) {
+        tiers[tierCount++] = { true, false };
+    }
+    if (m_Preferences->enableYUV444) {
+        tiers[tierCount++] = { false, true };
+    }
+    tiers[tierCount++] = { false, false };
+
+    const VideoFormatDesc* chosen = nullptr;
+    DecoderAvailability chosenDA = DecoderAvailability::None;
+
+    for (int t = 0; t < tierCount && chosen == nullptr; t++) {
+        const bool tier10Bit = tiers[t].is10Bit;
+        const bool tierYUV444 = tiers[t].isYUV444;
+
+        // Pass 1: Prefer hardware decoding in HEVC > AV1 > H.264 order
+        if (m_Preferences->videoDecoderSelection != StreamingPreferences::VDS_FORCE_SOFTWARE) {
+            constexpr CodecFamily k_HwOrder[] = { CodecFamily::HEVC, CodecFamily::AV1, CodecFamily::H264 };
+            bool hevcProbedNonHw = false;
+
+            for (CodecFamily family : k_HwOrder) {
+                const VideoFormatDesc* desc = findVideoFormatDesc(family, tier10Bit, tierYUV444);
+                if (desc == nullptr || !(candidateMask & desc->videoFormat)) {
+                    continue;
+                }
+
+                // For 8-bit SDR on platforms where HW AV1 implies HW HEVC, skip probing
+                // AV1 if HEVC already failed hardware decoding. Always probe 10-bit AV1
+                // for HDR to match getDecoderInfo().
+                if (family == CodecFamily::AV1 && !tier10Bit && hevcProbedNonHw && !k_CanHaveHwAv1WithoutHwHevc) {
+                    continue;
+                }
+
+                DecoderAvailability da = probeFormat(desc->videoFormat);
+                if (da == DecoderAvailability::Hardware) {
+                    chosen = desc;
+                    chosenDA = da;
+                    break;
+                }
+
+                if (family == CodecFamily::HEVC) {
+                    hevcProbedNonHw = true;
+                }
             }
-            else if (m_Preferences->videoDecoderSelection != StreamingPreferences::VDS_FORCE_SOFTWARE) {
-                while (!m_SupportedVideoFormats.isEmpty() &&
-                       (m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444) &&
-                       getDecoderAvailability(testWindow,
-                                              m_Preferences->videoDecoderSelection,
-                                              m_SupportedVideoFormats.front(),
-                                              m_StreamConfig.width,
-                                              m_StreamConfig.height,
-                                              m_StreamConfig.fps) != DecoderAvailability::Hardware) {
-                    if (m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE) {
-                        m_SupportedVideoFormats.removeFirst();
+        }
+
+        // Pass 2: Fall back to software decoding within this tier if permitted.
+        // Prefer dav1d (AV1) over HEVC for 10-bit HDR, and ascending decode complexity
+        // (H.264 > HEVC > AV1) for 8-bit SDR.
+        if (chosen == nullptr && m_Preferences->videoDecoderSelection != StreamingPreferences::VDS_FORCE_HARDWARE) {
+            constexpr CodecFamily k_SwOrder10Bit[] = { CodecFamily::AV1, CodecFamily::HEVC };
+            constexpr CodecFamily k_SwOrder8Bit[]  = { CodecFamily::H264, CodecFamily::HEVC, CodecFamily::AV1 };
+            const CodecFamily* swOrder = tier10Bit ? k_SwOrder10Bit : k_SwOrder8Bit;
+            const size_t swOrderLen = tier10Bit ? SDL_arraysize(k_SwOrder10Bit) : SDL_arraysize(k_SwOrder8Bit);
+
+            for (size_t i = 0; i < swOrderLen; i++) {
+                const VideoFormatDesc* desc = findVideoFormatDesc(swOrder[i], tier10Bit, tierYUV444);
+                if (desc == nullptr || !(candidateMask & desc->videoFormat)) {
+                    continue;
+                }
+
+                DecoderAvailability da = probeFormat(desc->videoFormat);
+                if (da != DecoderAvailability::None) {
+                    chosen = desc;
+                    chosenDA = da;
+                    break;
+                }
+            }
+        }
+    }
+
+    if (chosen == nullptr) {
+        emitDecoderLaunchError(candidateMask != 0 &&
+                               m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE);
+        return false;
+    }
+
+    // Video format is now locked in
+    m_StreamConfig.supportedVideoFormats = chosen->videoFormat;
+    // Software decoding ignores rendererSelection and already initialized the
+    // real software renderer during probing, so reuse its cached properties.
+    if (probeUsesRealRenderer || chosenDA == DecoderAvailability::Software) {
+        applyDecoderProperties(probeFormatEntry(chosen->videoFormat).properties);
+    }
+    else {
+        IVideoDecoder* decoder = nullptr;
+        if (!chooseDecoder(m_Preferences->videoDecoderSelection,
+                           m_Preferences->rendererSelection,
+                           testWindow,
+                           m_StreamConfig.supportedVideoFormats,
+                           m_StreamConfig.width,
+                           m_StreamConfig.height,
+                           m_StreamConfig.fps,
+                           false, false, true, decoder)) {
+            emitDecoderLaunchError(false);
+            return false;
+        }
+
+        DecoderProperties props = queryDecoderProperties(decoder);
+        delete decoder;
+        applyDecoderProperties(props);
+    }
+
+    if (m_Preferences->configurationWarnings) {
+        if (m_Preferences->enableHdr && !chosen->is10Bit) {
+            const int eligible10Bit = allowedCodecMask & attrAllowedMask & VIDEO_FORMAT_MASK_10BIT;
+            if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_H264) {
+                emitLaunchWarning(tr("HDR is not supported using the H.264 codec."));
+            }
+            else if ((hostFormats & eligible10Bit) == 0) {
+                emitLaunchWarning(tr("Your host PC doesn't support HDR streaming."));
+            }
+            else {
+                bool clientHasOther10Bit = false;
+                if ((allowedCodecMask & VIDEO_FORMAT_MASK_H265) && !(hostFormats & VIDEO_FORMAT_H265_MAIN10)) {
+                    clientHasOther10Bit = isPlayable(probeFormat(VIDEO_FORMAT_H265_MAIN10));
+                }
+                if (!clientHasOther10Bit &&
+                    (allowedCodecMask & VIDEO_FORMAT_MASK_AV1) &&
+                    !(hostFormats & VIDEO_FORMAT_AV1_MAIN10)) {
+                    clientHasOther10Bit = isPlayable(probeFormat(VIDEO_FORMAT_AV1_MAIN10));
+                }
+
+                if (!clientHasOther10Bit) {
+                    const int allowedHdrCodecs = allowedCodecMask & (VIDEO_FORMAT_MASK_AV1 | VIDEO_FORMAT_MASK_H265);
+                    if (allowedHdrCodecs == VIDEO_FORMAT_MASK_AV1) {
+                        emitLaunchWarning(tr("This PC's GPU doesn't support AV1 Main10 decoding for HDR streaming."));
+                    }
+                    else if (allowedHdrCodecs == VIDEO_FORMAT_MASK_H265) {
+                        emitLaunchWarning(tr("This PC's GPU doesn't support HEVC Main10 decoding for HDR streaming."));
                     }
                     else {
-                        emitLaunchWarning(tr("Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance."));
-                        break;
+                        emitLaunchWarning(tr("This PC's GPU doesn't support 10-bit HEVC or AV1 decoding for HDR streaming."));
                     }
                 }
-                if (!m_SupportedVideoFormats.isEmpty() &&
-                    !(m_SupportedVideoFormats.front() & VIDEO_FORMAT_MASK_YUV444)) {
+                else {
+                    emitLaunchWarning(tr("Your host PC and client PC don't support the same HDR video codecs."));
+                }
+            }
+        }
+
+        if (m_Preferences->enableYUV444 && !chosen->isYUV444) {
+            if (!(hostFormats & VIDEO_FORMAT_MASK_YUV444)) {
+                emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming."));
+            }
+            else {
+                const int matchingDepthMask = chosen->is10Bit ? VIDEO_FORMAT_MASK_10BIT : ~VIDEO_FORMAT_MASK_10BIT;
+                if (!(hostFormats & allowedCodecMask & matchingDepthMask & VIDEO_FORMAT_MASK_YUV444)) {
+                    emitLaunchWarning(tr("Your host PC doesn't support YUV 4:4:4 streaming for selected video codec."));
+                }
+                else {
                     emitLaunchWarning(tr("This PC's GPU doesn't support YUV 4:4:4 decoding for selected video codec."));
                 }
             }
         }
-    }
 
-    if (m_StreamConfig.width >= 3840) {
-        // Only allow 4K on GFE 3.x+
-        if (m_Computer->gfeVersion.isEmpty() || m_Computer->gfeVersion.startsWith("2.")) {
-            emitLaunchWarning(tr("GeForce Experience 3.0 or higher is required for 4K streaming."));
+        if (m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_SOFTWARE) {
+            emitLaunchWarning(tr("Your settings selection to force software decoding may cause poor streaming performance."));
+        }
+        else if (chosenDA == DecoderAvailability::Software) {
+            if (chosen->isYUV444) {
+                emitLaunchWarning(tr("Using software decoding due to your selection to force YUV 4:4:4 without GPU support. This may cause poor streaming performance."));
+            }
+            else if (chosen->is10Bit) {
+                emitLaunchWarning(tr("Using software decoding due to your selection to force HDR without GPU support. This may cause poor streaming performance."));
+            }
+            else if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_AV1 &&
+                     chosen->family == CodecFamily::AV1) {
+                emitLaunchWarning(tr("Using software decoding due to your selection to force AV1 without GPU support. This may cause poor streaming performance."));
+            }
+            else if ((m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_HEVC ||
+                      m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_HEVC_HDR_DEPRECATED) &&
+                     chosen->family == CodecFamily::HEVC) {
+                emitLaunchWarning(tr("Using software decoding due to your selection to force HEVC without GPU support. This may cause poor streaming performance."));
+            }
+            else if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_FORCE_H264) {
+                emitLaunchWarning(tr("Using software decoding due to your selection to force H.264 without GPU support. This may cause poor streaming performance."));
+            }
+            else if (!(hostFormats & VIDEO_FORMAT_H264)) {
+                emitLaunchWarning(tr("Your host PC and client PC don't support the same video codecs. This may cause poor streaming performance."));
+            }
+            else {
+                auto hasHardwareDecoder = [&](int videoFormat) -> bool {
+                    const ProbeCacheEntry* entry = findProbeEntry(videoFormat);
+                    if (entry != nullptr && entry->probed) {
+                        return entry->availability == DecoderAvailability::Hardware;
+                    }
 
-            m_StreamConfig.width = 1920;
-            m_StreamConfig.height = 1080;
+                    IVideoDecoder* decoder = nullptr;
+                    if (!chooseDecoder(StreamingPreferences::VDS_FORCE_HARDWARE,
+                                       probeRenderer,
+                                       testWindow,
+                                       videoFormat,
+                                       m_StreamConfig.width,
+                                       m_StreamConfig.height,
+                                       m_StreamConfig.fps,
+                                       false, false, true, decoder)) {
+                        return false;
+                    }
+
+                    bool hw = decoder->isHardwareAccelerated();
+                    delete decoder;
+                    return hw;
+                };
+
+                bool clientHasOtherHwCodec =
+                    (!(hostFormats & VIDEO_FORMAT_H265) && hasHardwareDecoder(VIDEO_FORMAT_H265)) ||
+                    (k_CanHaveHwAv1WithoutHwHevc && !(hostFormats & VIDEO_FORMAT_AV1_MAIN8) && hasHardwareDecoder(VIDEO_FORMAT_AV1_MAIN8));
+                if (clientHasOtherHwCodec) {
+                    emitLaunchWarning(tr("Your host PC and client PC don't support the same video codecs. This may cause poor streaming performance."));
+                }
+                else {
+                    emitLaunchWarning(tr("Your client GPU doesn't support H.264 decoding. This may cause poor streaming performance."));
+                }
+            }
         }
     }
 
@@ -1187,49 +1321,6 @@ bool Session::validateLaunch(SDL_Window* testWindow)
         emitLaunchWarning(tr("An attached gamepad has no mapping and won't be usable. Visit the Moonlight help to resolve this."));
     }
 
-    // If we removed all codecs with the checks above, use H.264 as the codec of last resort.
-    if (m_SupportedVideoFormats.empty()) {
-        m_SupportedVideoFormats.append(VIDEO_FORMAT_H264);
-    }
-
-    // NVENC will fail to initialize when any dimension exceeds 4096 using:
-    // - H.264 on all versions of NVENC
-    // - HEVC prior to Pascal
-    //
-    // However, if we aren't using Nvidia hosting software, don't assume anything about
-    // encoding capabilities by using HEVC Main 10 support. It will likely be wrong.
-    if ((m_StreamConfig.width > 4096 || m_StreamConfig.height > 4096) && m_Computer->isNvidiaServerSoftware) {
-        // Pascal added support for 8K HEVC encoding support. Maxwell 2 could encode HEVC but only up to 4K.
-        // We can't directly identify Pascal, but we can look for HEVC Main10 which was added in the same generation.
-        if (m_Computer->maxLumaPixelsHEVC == 0 || !(m_Computer->serverCodecModeSupport & SCM_HEVC_MAIN10)) {
-            emit displayLaunchError(tr("Your host PC's GPU doesn't support streaming video resolutions over 4K."));
-            return false;
-        }
-        else if ((m_SupportedVideoFormats & ~VIDEO_FORMAT_MASK_H264) == 0) {
-            emit displayLaunchError(tr("Video resolutions over 4K are not supported by the H.264 codec."));
-            return false;
-        }
-    }
-
-    if (m_Preferences->videoDecoderSelection == StreamingPreferences::VDS_FORCE_HARDWARE &&
-            !(m_SupportedVideoFormats & VIDEO_FORMAT_MASK_10BIT) && // HDR was already checked for hardware decode support above
-            getDecoderAvailability(testWindow,
-                                   m_Preferences->videoDecoderSelection,
-                                   m_SupportedVideoFormats.front(),
-                                   m_StreamConfig.width,
-                                   m_StreamConfig.height,
-                                   m_StreamConfig.fps) != DecoderAvailability::Hardware) {
-        if (m_Preferences->videoCodecConfig == StreamingPreferences::VCC_AUTO) {
-            emit displayLaunchError(tr("Your selection to force hardware decoding cannot be satisfied due to missing hardware decoding support on this PC's GPU."));
-        }
-        else {
-            emit displayLaunchError(tr("Your codec selection and force hardware decoding setting are not compatible. This PC's GPU lacks support for decoding your chosen codec."));
-        }
-
-        // Fail the launch, because we won't manage to get a decoder for the actual stream
-        return false;
-    }
-
     return true;
 }
 
@@ -1247,8 +1338,8 @@ private:
         Session::s_ActiveSession = nullptr;
         Session::s_ActiveSessionSemaphore.release();
 
-        // Notify that the session is ready to be cleaned up
-        emit m_Session->readyForDeletion();
+        // Schedule deletion on the session's owning thread now that cleanup is done
+        m_Session->deleteLater();
     }
 
     void run() override
@@ -1258,6 +1349,25 @@ private:
                 !m_Session->m_UnexpectedTermination &&
                 m_Session->m_Preferences->quitAppAfter;
 
+        // The video decoder must already be destroyed, since it could
+        // try to interact with APIs that can only be called between
+        // LiStartConnection() and LiStopConnection().
+        SDL_assert(m_Session->m_VideoDecoder == nullptr);
+
+        unsigned int portFlags = m_Session->m_TerminationErrorCode != 0 ?
+                    LiGetPortFlagsFromTerminationErrorCode(m_Session->m_TerminationErrorCode) : 0;
+        bool runPortTest = m_Session->m_Preferences->detectNetworkBlocking && portFlags != 0;
+        if (runPortTest) {
+            // Finish cleanup of the connection state before running the port test
+            // so audio playback and background stream threads do not continue while
+            // connectivity checks wait for network timeouts.
+            LiStopConnection();
+
+            // Run the port test for unexpected terminations that have associated ports
+            // before notifying the UI so sessionFinished() receives the result.
+            m_Session->m_PortTestResults = LiTestClientConnectivity(CONN_TEST_SERVER, 443, portFlags);
+        }
+
         // Notify the UI
         if (shouldQuit) {
             emit m_Session->quitStarting();
@@ -1266,17 +1376,14 @@ private:
             emit m_Session->sessionFinished(m_Session->m_PortTestResults);
         }
 
-        // The video decoder must already be destroyed, since it could
-        // try to interact with APIs that can only be called between
-        // LiStartConnection() and LiStopConnection().
-        SDL_assert(m_Session->m_VideoDecoder == nullptr);
-
-        // Finish cleanup of the connection state
-        LiStopConnection();
+        // Finish cleanup of the connection state if we didn't already do so above
+        if (!runPortTest) {
+            LiStopConnection();
+        }
 
         // Perform a best-effort app quit
         if (shouldQuit) {
-            NvHTTP http(m_Session->m_Computer);
+            NvHTTP http(m_Session->m_Computer.data());
 
             // Logging is already done inside NvHTTP
             try {
@@ -1291,14 +1398,19 @@ private:
 
         // Exit the entire program if requested
         if (m_Session->m_ShouldExit) {
-            QCoreApplication::instance()->quit();
+            if (QCoreApplication* app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, []() {
+                    QCoreApplication::quit();
+                }, Qt::QueuedConnection);
+            }
         }
     }
 
     Session* m_Session;
 };
 
-void Session::getWindowDimensions(int& x, int& y,
+void Session::getWindowDimensions(int desiredWidth, int desiredHeight, bool onlyPixelPerfect,
+                                  int& x, int& y,
                                   int& width, int& height)
 {
     int displayIndex = 0;
@@ -1346,36 +1458,64 @@ void Session::getWindowDimensions(int& x, int& y,
         }
     }
 
+    // Get the usable display bounds
     SDL_Rect usableBounds;
-    if (SDL_GetDisplayUsableBounds(displayIndex, &usableBounds) == 0) {
-        // If the stream resolution fits within the usable display area, use it directly
-        if (m_StreamConfig.width <= usableBounds.w &&
-            m_StreamConfig.height <= usableBounds.h) {
-            width = m_StreamConfig.width;
-            height = m_StreamConfig.height;
-        } else {
-            // Otherwise, use 80% of usable bounds and preserve aspect ratio
-            SDL_Rect src, dst;
-            src.x = src.y = dst.x = dst.y = 0;
-            src.w = m_StreamConfig.width;
-            src.h = m_StreamConfig.height;
-
-            dst.w = ((int)(usableBounds.w * 0.80f)) & ~0x1;  // even width
-            dst.h = ((int)(usableBounds.h * 0.80f)) & ~0x1;  // even height
-
-            StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
-
-            width = dst.w;
-            height = dst.h;
-        }
-    }
-    else {
+    if (SDL_GetDisplayUsableBounds(displayIndex, &usableBounds) != 0) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "SDL_GetDisplayUsableBounds() failed: %s",
                      SDL_GetError());
+        SDL_zero(usableBounds);
+    }
 
-        width = m_StreamConfig.width;
-        height = m_StreamConfig.height;
+    QString videoDriver(SDL_GetCurrentVideoDriver());
+    if (videoDriver != "cocoa" && videoDriver != "wayland") {
+        // The window size is in physical pixels, so we must adjust for DPI scaling ourselves
+        float ddpi;
+        if (SDL_GetDisplayDPI(displayIndex, &ddpi, nullptr, nullptr) == 0) {
+            // Don't allow scaling below 50% to avoid bogus DPI EDID data
+            float scale = SDL_max(ddpi, 48.0f) / 96.0f;
+            SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "DPI scaling factor: %.02f", scale);
+
+            desiredWidth = (int)SDL_roundf(desiredWidth * scale) & ~0x1;    // even width
+            desiredHeight = (int)SDL_roundf(desiredHeight * scale) & ~0x1;  // even height
+        }
+    }
+
+    // Use the usable display bounds if they are valid
+    if (usableBounds.w != 0 &&
+            WMUtils::hasDisplayUsableBounds() &&
+            desiredWidth <= ((int)(usableBounds.w * 0.95f)) &&
+            desiredHeight <= ((int)(usableBounds.h * 0.95f))) {
+        // We fit pixel-perfect in the usable area, so don't scale at all
+        width = desiredWidth;
+        height = desiredHeight;
+    }
+    else if (!onlyPixelPerfect && (usableBounds.w != 0 || SDL_GetDisplayBounds(displayIndex, &usableBounds) == 0)) {
+        // Otherwise, use 80% of usable bounds and preserve aspect ratio
+        SDL_Rect src, dst;
+        src.x = src.y = dst.x = dst.y = 0;
+        src.w = desiredWidth;
+        src.h = desiredHeight;
+
+        dst.w = ((int)(usableBounds.w * 0.80f)) & ~0x1;  // even width
+        dst.h = ((int)(usableBounds.h * 0.80f)) & ~0x1;  // even height
+
+        StreamUtils::scaleSourceToDestinationSurface(&src, &dst);
+
+        // Only scale the size down, never up
+        if (desiredWidth >= dst.w || desiredHeight >= dst.h) {
+            width = dst.w;
+            height = dst.h;
+        }
+        else {
+            width = desiredWidth;
+            height = desiredHeight;
+        }
+    }
+    else {
+        // Oh well, hope for the best
+        width = desiredWidth;
+        height = desiredHeight;
     }
 
     x = y = SDL_WINDOWPOS_CENTERED_DISPLAY(displayIndex);
@@ -1502,6 +1642,12 @@ void Session::toggleFullscreen()
     delete m_VideoDecoder;
     m_VideoDecoder = nullptr;
     SDL_UnlockMutex(m_DecoderLock);
+
+    // Fake that the renderer died to ensure it's re-created even if the window
+    // size doesn't change when entering or leaving full-screen mode.
+    SDL_Event event;
+    event.type = SDL_RENDER_DEVICE_RESET;
+    SDL_PushEvent(&event);
 #endif
 
     // Actually enter/leave fullscreen
@@ -1513,7 +1659,7 @@ void Session::toggleFullscreen()
     // around the issue by manually resetting the position and size here.
     if (!fullScreen && m_FullScreenFlag == SDL_WINDOW_FULLSCREEN) {
         int x, y, width, height;
-        getWindowDimensions(x, y, width, height);
+        getWindowDimensions(m_StreamConfig.width, m_StreamConfig.height, false, x, y, width, height);
         SDL_SetWindowSize(m_Window, width, height);
         SDL_SetWindowPosition(m_Window, x, y);
     }
@@ -1562,40 +1708,73 @@ public:
 // Called in a non-main thread
 bool Session::startConnectionAsync()
 {
-    // The UI should have ensured the old game was already quit
-    // if we decide to stream a different game.
-    Q_ASSERT(m_Computer->currentGameId == 0 ||
-             m_Computer->currentGameId == m_App.id);
-
-    bool enableGameOptimizations;
-    if (m_Computer->isNvidiaServerSoftware) {
-        // GFE will set all settings to 720p60 if it doesn't recognize
-        // the chosen resolution. Avoid that by disabling SOPS when it
-        // is not streaming a supported resolution.
-        enableGameOptimizations = false;
-        for (const NvDisplayMode &mode : std::as_const(m_Computer->displayModes)) {
-            if (mode.width == m_StreamConfig.width &&
-                    mode.height == m_StreamConfig.height) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Found host supported resolution: %dx%d",
-                            mode.width, mode.height);
-                enableGameOptimizations = m_Preferences->gameOptimizations;
-                break;
+    NvAddress activeAddress;
+    uint16_t activeHttpsPort = 0;
+    QSslCertificate serverCert;
+    bool isCaTrusted = false;
+    int currentGameId = 0;
+    bool isNvidiaServerSoftware = false;
+    bool foundSupportedResolution = false;
+    bool enableGameOptimizations = false;
+    QByteArray siAppVersion;
+    int serverCodecModeSupport = 0;
+    QByteArray siGfeVersion;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        activeAddress = m_Computer->activeAddress;
+        activeHttpsPort = m_Computer->activeHttpsPort;
+        serverCert = m_Computer->serverCert;
+        isCaTrusted = m_Computer->isCaTrustedIdentity();
+        currentGameId = m_Computer->currentGameId;
+        isNvidiaServerSoftware = m_Computer->isNvidiaServerSoftware;
+        if (isNvidiaServerSoftware) {
+            // GFE will set all settings to 720p60 if it doesn't recognize
+            // the chosen resolution. Avoid that by disabling SOPS when it
+            // is not streaming a supported resolution.
+            enableGameOptimizations = false;
+            for (const NvDisplayMode &mode : std::as_const(m_Computer->displayModes)) {
+                if (mode.width == m_StreamConfig.width &&
+                        mode.height == m_StreamConfig.height) {
+                    foundSupportedResolution = true;
+                    enableGameOptimizations = m_Preferences->gameOptimizations;
+                    break;
+                }
             }
         }
+        else {
+            // Always send SOPS to Sunshine because we may repurpose the
+            // option to control whether the display mode is adjusted
+            enableGameOptimizations = m_Preferences->gameOptimizations;
+        }
+        siAppVersion = m_Computer->appVersion.toUtf8();
+        serverCodecModeSupport = m_Computer->serverCodecModeSupport;
+        if (!m_Computer->gfeVersion.isEmpty()) {
+            siGfeVersion = m_Computer->gfeVersion.toUtf8();
+        }
     }
-    else {
-        // Always send SOPS to Sunshine because we may repurpose the
-        // option to control whether the display mode is adjusted
-        enableGameOptimizations = m_Preferences->gameOptimizations;
+
+    if (foundSupportedResolution) {
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Found host supported resolution: %dx%d",
+                    m_StreamConfig.width, m_StreamConfig.height);
     }
+
+    // The UI should have ensured the old game was already quit
+    // if we decide to stream a different game.
+    Q_ASSERT(currentGameId == 0 ||
+             currentGameId == m_App.id);
 
     QString rtspSessionUrl;
 
     try {
-        NvHTTP http(m_Computer);
-        http.startApp(m_Computer->currentGameId != 0 ? "resume" : "launch",
-                      m_Computer->isNvidiaServerSoftware,
+        NvHTTP http(activeAddress,
+                    activeHttpsPort,
+                    serverCert,
+                    !isNvidiaServerSoftware,
+                    nullptr,
+                    isCaTrusted);
+        http.startApp(currentGameId != 0 ? "resume" : "launch",
+                      isNvidiaServerSoftware,
                       m_App.id, &m_StreamConfig,
                       enableGameOptimizations,
                       m_Preferences->playAudioOnHost,
@@ -1610,19 +1789,15 @@ bool Session::startConnectionAsync()
         return false;
     }
 
-    QByteArray hostnameStr = m_Computer->activeAddress.address().toUtf8();
-    QByteArray siAppVersion = m_Computer->appVersion.toUtf8();
+    QByteArray hostnameStr = activeAddress.address().toUtf8();
 
     SERVER_INFORMATION hostInfo;
+    LiInitializeServerInformation(&hostInfo);
     hostInfo.address = hostnameStr.data();
     hostInfo.serverInfoAppVersion = siAppVersion.data();
-    hostInfo.serverCodecModeSupport = m_Computer->serverCodecModeSupport;
+    hostInfo.serverCodecModeSupport = serverCodecModeSupport;
 
     // Older GFE versions didn't have this field
-    QByteArray siGfeVersion;
-    if (!m_Computer->gfeVersion.isEmpty()) {
-        siGfeVersion = m_Computer->gfeVersion.toUtf8();
-    }
     if (!siGfeVersion.isEmpty()) {
         hostInfo.serverInfoGfeVersion = siGfeVersion.data();
     }
@@ -1647,9 +1822,9 @@ bool Session::startConnectionAsync()
         // Use 1392 byte video packets by default
         m_StreamConfig.packetSize = 1392;
 
-        // getActiveAddressReachability() does network I/O, so we only attempt to check
+        // getAddressReachability() does network I/O, so we only attempt to check
         // reachability if we've already contacted the PC successfully.
-        switch (m_Computer->getActiveAddressReachability()) {
+        switch (NvComputer::getAddressReachability(activeAddress)) {
         case NvComputer::RI_LAN:
             // This address is on-link, so treat it as a local address
             // even if it's not in RFC 1918 space or it's an IPv6 address.
@@ -1675,15 +1850,23 @@ bool Session::startConnectionAsync()
     // If the user has adjusted the bitrate from default, we'll assume they really wanted
     // that value and not second guess them.
     if (m_Preferences->enableYUV444 &&
-        !(m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444) &&
-        m_StreamConfig.bitrate == StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
-                                                                          m_StreamConfig.height,
-                                                                          m_StreamConfig.fps,
-                                                                          true)) {
-        m_StreamConfig.bitrate = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
-                                                                         m_StreamConfig.height,
-                                                                         m_StreamConfig.fps,
-                                                                         false);
+        m_Preferences->autoAdjustBitrate &&
+        !(m_StreamConfig.supportedVideoFormats & VIDEO_FORMAT_MASK_YUV444)) {
+        int defaultYuv444Bitrate = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
+                                                                           m_StreamConfig.height,
+                                                                           m_StreamConfig.fps,
+                                                                           true);
+        int maxSliderBitrate = m_Preferences->unlockBitrate ? 500000 : 150000;
+        int clampedYuv444Bitrate = qBound(500, defaultYuv444Bitrate, maxSliderBitrate);
+
+        if (m_StreamConfig.bitrate == defaultYuv444Bitrate ||
+            m_StreamConfig.bitrate == clampedYuv444Bitrate) {
+            int defaultYuv420Bitrate = StreamingPreferences::getDefaultBitrate(m_StreamConfig.width,
+                                                                               m_StreamConfig.height,
+                                                                               m_StreamConfig.fps,
+                                                                               false);
+            m_StreamConfig.bitrate = qMin(m_StreamConfig.bitrate, qMax(500, defaultYuv420Bitrate));
+        }
     }
 
     int err = LiStartConnection(&hostInfo, &m_StreamConfig, &k_ConnCallbacks,
@@ -1734,6 +1917,9 @@ void Session::start()
     // Wait for any old session to finish cleanup
     s_ActiveSessionSemaphore.acquire();
 
+    // Discard any stale session events left over from a previous session
+    drainPendingSessionEvents();
+
     // We're now active
     s_ActiveSession = this;
 
@@ -1760,14 +1946,53 @@ void Session::interrupt()
     SDL_PushEvent(&event);
 }
 
+void Session::dispatchDeferredCleanup()
+{
+    // Interrupt the connection immediately so moonlight-common-c does not
+    // spawn new termination callbacks before LiStopConnection() runs.
+    LiInterruptConnection();
+
+    // Destroy the input handler now. This must be destroyed
+    // before allowing the UI to continue execution or it could
+    // interfere with SdlGamepadKeyNavigation.
+    delete m_InputHandler;
+    m_InputHandler = nullptr;
+
+    // Destroy the decoder, since this must be done on the main thread.
+    // NB: This must happen before LiStopConnection() for pull-based
+    // decoders.
+    SDL_LockMutex(m_DecoderLock);
+    delete m_VideoDecoder;
+    m_VideoDecoder = nullptr;
+    SDL_UnlockMutex(m_DecoderLock);
+
+    // This must be called after the decoder is deleted, because
+    // the renderer may want to interact with the window.
+    if (m_Window != nullptr) {
+        SDL_DestroyWindow(m_Window);
+        m_Window = nullptr;
+    }
+
+    // Discard any stale session events before returning to the Qt GUI.
+    drainPendingSessionEvents();
+
+    SDL_QuitSubSystem(SDL_INIT_VIDEO);
+
+    // Transfer ownership away from QML GC so deferred cleanup cannot UAF this
+    // Session after StreamSegue is popped and destroyed by StackView.
+    QQmlEngine::setObjectOwnership(this, QQmlEngine::CppOwnership);
+
+    // Cleanup can take a while, so dispatch it to a worker thread.
+    // When it is complete, it will release our s_ActiveSessionSemaphore
+    // reference.
+    QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
+}
+
 void Session::exec()
 {
     // If the connection failed, clean up and abort the connection.
     if (!m_AsyncConnectionSuccess) {
-        delete m_InputHandler;
-        m_InputHandler = nullptr;
-        SDL_QuitSubSystem(SDL_INIT_VIDEO);
-        QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
+        dispatchDeferredCleanup();
         return;
     }
 
@@ -1778,7 +2003,8 @@ void Session::exec()
     QCoreApplication::sendPostedEvents();
 
     int x, y, width, height;
-    getWindowDimensions(x, y, width, height);
+    getWindowDimensions(m_StreamConfig.width, m_StreamConfig.height, false, x, y, width, height);
+    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION, "Initial window dimensions: %dx%d", width, height);
 
 #ifdef STEAM_LINK
     // We need a little delay before creating the window or we will trigger some kind
@@ -1823,10 +2049,15 @@ void Session::exec()
 
     // We use only the computer name on macOS to match Apple conventions where the
     // app name is featured in the menu bar and the document name is in the title bar.
+    QString computerName;
+    {
+        QReadLocker lock(&m_Computer->lock);
+        computerName = m_Computer->name;
+    }
 #ifdef Q_OS_DARWIN
-    std::string windowName = QString(m_Computer->name).toStdString();
+    std::string windowName = computerName.toStdString();
 #else
-    std::string windowName = QString(m_Computer->name + " - Moonlight").toStdString();
+    std::string windowName = QString(computerName + " - Moonlight").toStdString();
 #endif
 
     m_Window = SDL_CreateWindow(windowName.c_str(),
@@ -1851,10 +2082,7 @@ void Session::exec()
                          "SDL_CreateWindow() failed: %s",
                          SDL_GetError());
 
-            delete m_InputHandler;
-            m_InputHandler = nullptr;
-            SDL_QuitSubSystem(SDL_INIT_VIDEO);
-            QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
+            dispatchDeferredCleanup();
             return;
         }
     }
@@ -1994,6 +2222,9 @@ void Session::exec()
             case SDL_CODE_FLUSH_WINDOW_EVENT_BARRIER:
                 m_FlushingWindowEventsRef--;
                 break;
+            case SDL_CODE_CONNECTION_TERMINATED:
+                handleConnectionTerminated(static_cast<int>(reinterpret_cast<intptr_t>(event.user.data1)));
+                goto DispatchDeferredCleanup;
             case SDL_CODE_GAMECONTROLLER_RUMBLE:
                 m_InputHandler->rumble((uint16_t)(uintptr_t)event.user.data1,
                                        (uint16_t)((uintptr_t)event.user.data2 >> 16),
@@ -2019,6 +2250,12 @@ void Session::exec()
                 m_InputHandler->setAdaptiveTriggers((uint16_t)(uintptr_t)event.user.data1,
                                                     (DualSenseOutputReport *)event.user.data2);
                 break;
+            case SDL_CODE_MOUSE_EMULATION_TICK:
+                m_InputHandler->handleMouseEmulationTick((int)(uintptr_t)event.user.data1);
+                break;
+            case SDL_CODE_TOUCH_TIMER:
+                m_InputHandler->handleTouchTimerExpired((uintptr_t)event.user.data1);
+                break;
             default:
                 SDL_assert(false);
             }
@@ -2029,13 +2266,13 @@ void Session::exec()
             switch (event.window.event) {
             case SDL_WINDOWEVENT_FOCUS_LOST:
                 if (m_Preferences->muteOnFocusLoss) {
-                    m_AudioMuted = true;
+                    m_AudioMuted.store(true, std::memory_order_relaxed);
                 }
                 m_InputHandler->notifyFocusLost();
                 break;
             case SDL_WINDOWEVENT_FOCUS_GAINED:
                 if (m_Preferences->muteOnFocusLoss) {
-                    m_AudioMuted = false;
+                    m_AudioMuted.store(false, std::memory_order_relaxed);
                 }
                 m_InputHandler->notifyFocusGained();
                 break;
@@ -2077,7 +2314,7 @@ void Session::exec()
             // us to start drawing on the screen even while our window is minimized. Minimizing on Windows also
             // moves the window to -32000, -32000 which can cause a false window display index change. Avoid
             // that whole mess by never recreating the decoder if we're minimized.
-            else if (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED) {
+            if (SDL_GetWindowFlags(m_Window) & SDL_WINDOW_MINIMIZED) {
                 break;
             }
 #endif
@@ -2133,6 +2370,9 @@ void Session::exec()
                         currentDisplayIndex = newDisplayIndex;
                         updateOptimalWindowDisplayMode();
                     }
+
+                    // After a window resize, we need to reset the pointer lock region
+                    m_InputHandler->updatePointerRegionLock();
 
                     break;
                 }
@@ -2192,6 +2432,7 @@ void Session::exec()
                 // Choose a new decoder (hopefully the same one, but possibly
                 // not if a GPU was removed or something).
                 if (!chooseDecoder(m_Preferences->videoDecoderSelection,
+                                   m_Preferences->rendererSelection,
                                    m_Window, m_ActiveVideoFormat, m_ActiveVideoWidth,
                                    m_ActiveVideoHeight, m_ActiveVideoFrameRate,
                                    enableVsync,
@@ -2201,6 +2442,7 @@ void Session::exec()
                     SDL_UnlockMutex(m_DecoderLock);
                     SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                                  "Failed to recreate decoder after reset");
+                    m_UnexpectedTermination = true;
                     emit displayLaunchError(tr("Unable to initialize video decoder. Please check your streaming settings and try again."));
                     goto DispatchDeferredCleanup;
                 }
@@ -2302,22 +2544,9 @@ DispatchDeferredCleanup:
         QGuiApplication::restoreOverrideCursor();
     }
 
-    // Raise any keys that are still down
+    // Raise any keys and emulated mouse buttons that are still down
     m_InputHandler->raiseAllKeys();
-
-    // Destroy the input handler now. This must be destroyed
-    // before allowwing the UI to continue execution or it could
-    // interfere with SDLGamepadKeyNavigation.
-    delete m_InputHandler;
-    m_InputHandler = nullptr;
-
-    // Destroy the decoder, since this must be done on the main thread
-    // NB: This must happen before LiStopConnection() for pull-based
-    // decoders.
-    SDL_LockMutex(m_DecoderLock);
-    delete m_VideoDecoder;
-    m_VideoDecoder = nullptr;
-    SDL_UnlockMutex(m_DecoderLock);
+    m_InputHandler->releaseAllEmulatedMouseButtons();
 
     // Propagate state changes from the SDL window back to the Qt window
     //
@@ -2344,18 +2573,9 @@ DispatchDeferredCleanup:
 #endif
     }
 
-    // This must be called after the decoder is deleted, because
-    // the renderer may want to interact with the window
-    SDL_DestroyWindow(m_Window);
-
     if (iconSurface != nullptr) {
         SDL_FreeSurface(iconSurface);
     }
 
-    SDL_QuitSubSystem(SDL_INIT_VIDEO);
-
-    // Cleanup can take a while, so dispatch it to a worker thread.
-    // When it is complete, it will release our s_ActiveSessionSemaphore
-    // reference.
-    QThreadPool::globalInstance()->start(new DeferredSessionCleanupTask(this));
+    dispatchDeferredCleanup();
 }

@@ -1,15 +1,36 @@
 #include "computerseeker.h"
 #include "computermanager.h"
+#include <QHostAddress>
 #include <QTimer>
+#include <QRunnable>
 #include <QThreadPool>
+#include <QUrl>
 
 ComputerSeeker::ComputerSeeker(ComputerManager *manager, QString computerName, QObject *parent)
     : QObject(parent), m_ComputerManager(manager), m_ComputerName(computerName),
       m_TimeoutTimer(new QTimer(this))
 {
+    // Handle an unbracketed IPv6 address
+    if (QHostAddress(m_ComputerName).protocol() == QAbstractSocket::IPv6Protocol) {
+        m_SearchAddress = NvAddress(m_ComputerName, 0);
+    }
+    else {
+        // Handle a bracketed IPv6 address, hostname, IPv4 address, etc
+        QUrl url("moonlight://" + m_ComputerName, QUrl::StrictMode);
+        if (url.isValid() &&
+            !url.host().isEmpty() &&
+            url.port(-1) != 0 &&
+            url.path().isEmpty() &&
+            !url.hasQuery() &&
+            !url.hasFragment() &&
+            url.userInfo().isEmpty()) {
+            m_SearchAddress = NvAddress(url.host(), url.port(0));
+        }
+    }
+
     // If we know this computer, send a WOL packet to wake it up in case it is asleep.
     // Run on thread pool since HTTP wake may block for up to 10 seconds.
-    NvComputer* matchingComputer = findMatchingComputer();
+    QSharedPointer<NvComputer> matchingComputer = findMatchingComputer();
     if (matchingComputer) {
         QThreadPool::globalInstance()->start(QRunnable::create([matchingComputer]() {
             matchingComputer->wake();
@@ -39,7 +60,7 @@ void ComputerSeeker::start(int timeout)
     m_ComputerManager->startPolling();
 }
 
-void ComputerSeeker::onComputerUpdated(NvComputer *computer)
+void ComputerSeeker::onComputerUpdated(QSharedPointer<NvComputer> computer)
 {
     if (!m_TimeoutTimer->isActive()) {
         return;
@@ -51,12 +72,17 @@ void ComputerSeeker::onComputerUpdated(NvComputer *computer)
     }
 }
 
-bool ComputerSeeker::matchComputer(NvComputer *computer) const
+bool ComputerSeeker::matchComputer(QSharedPointer<NvComputer> computer) const
 {
     QString value = m_ComputerName.toLower();
 
-    if (computer->name.toLower() == value || computer->uuid.toLower() == value) {
-        return true;
+    {
+        QReadLocker lock(&computer->lock);
+        if (computer->name.toLower() == value ||
+            computer->uuid.toLower() == value ||
+            (!computer->serverId.isEmpty() && computer->serverId.toLower() == value)) {
+            return true;
+        }
     }
 
     const auto uniqueAddresses = computer->uniqueAddresses();
@@ -64,25 +90,32 @@ bool ComputerSeeker::matchComputer(NvComputer *computer) const
         if (addr.address().toLower() == value || addr.toString().toLower() == value) {
             return true;
         }
+
+        if (!m_SearchAddress.isNull() &&
+            addr.address().compare(m_SearchAddress.address(), Qt::CaseInsensitive) == 0 &&
+            (m_SearchAddress.port() == 0 || m_SearchAddress.port() == addr.port())) {
+            return true;
+        }
     }
 
     return false;
 }
 
-NvComputer* ComputerSeeker::findMatchingComputer() const
+QSharedPointer<NvComputer> ComputerSeeker::findMatchingComputer() const
 {
     const auto computers = m_ComputerManager->getComputers();
-    for (NvComputer* computer : computers) {
+    for (const QSharedPointer<NvComputer>& computer : computers) {
         if (this->matchComputer(computer)) {
             return computer;
         }
     }
 
-    return nullptr;
+    return QSharedPointer<NvComputer>();
 }
 
-bool ComputerSeeker::isOnline(NvComputer *computer) const
+bool ComputerSeeker::isOnline(QSharedPointer<NvComputer> computer) const
 {
+    QReadLocker lock(&computer->lock);
     return computer->state == NvComputer::CS_ONLINE;
 }
 

@@ -3,8 +3,10 @@
 #include "backend/computerseeker.h"
 #include "streaming/session.h"
 
-#include <QCoreApplication>
+#include <QPointer>
 #include <QTimer>
+
+#include <utility>
 
 #define COMPUTER_SEEK_TIMEOUT 30000
 #define APP_SEEK_TIMEOUT 10000
@@ -16,6 +18,8 @@ enum State {
     StateInit,
     StateSeekComputer,
     StateSeekApp,
+    StateWaitQuitConfirm,
+    StateQuittingApp,
     StateStartSession,
     StateFailure,
 };
@@ -33,11 +37,11 @@ public:
     };
 
     Event(Type type)
-        : type(type), computerManager(nullptr), computer(nullptr) {}
+        : type(type), computerManager(nullptr) {}
 
     Type type;
     ComputerManager *computerManager;
-    NvComputer *computer;
+    QSharedPointer<NvComputer> computer;
     QString errorMessage;
 };
 
@@ -48,11 +52,56 @@ class LauncherPrivate
 public:
     LauncherPrivate(Launcher *q) : q_ptr(q) {}
 
+    void stopAppPolling()
+    {
+        if (m_PollingStarted) {
+            m_PollingStarted = false;
+            if (m_ComputerManager) {
+                m_ComputerManager->stopPollingAsync();
+            }
+        }
+    }
+
+    bool tryLaunchOrPrompt()
+    {
+        Q_Q(Launcher);
+        NvApp app;
+        int currentGameId = 0;
+        QString runningAppName;
+
+        {
+            QReadLocker lock(&m_Computer->lock);
+            int index = getAppIndex();
+            if (index == -1) {
+                return false;
+            }
+
+            app = m_Computer->appList[index];
+            currentGameId = m_Computer->currentGameId;
+            if (currentGameId != 0 && currentGameId != app.id) {
+                runningAppName = getCurrentAppName();
+            }
+        }
+
+        m_TimeoutTimer->stop();
+        stopAppPolling();
+
+        if (currentGameId == 0 || currentGameId == app.id) {
+            m_State = StateStartSession;
+            Session* session = new Session(m_Computer, app, m_Preferences);
+            emit q->sessionCreated(app.name, session);
+        } else {
+            m_State = StateWaitQuitConfirm;
+            m_App = app;
+            emit q->appQuitRequired(runningAppName);
+        }
+
+        return true;
+    }
+
     void handleEvent(Event event)
     {
         Q_Q(Launcher);
-        Session* session;
-        NvApp app;
 
         switch (event.type) {
         // Occurs when CliStartStreamSegue becomes visible and the UI calls launcher's execute()
@@ -82,8 +131,12 @@ public:
                 if (event.computer->pairState == NvComputer::PS_PAIRED) {
                     m_State = StateSeekApp;
                     m_Computer = event.computer;
-                    m_TimeoutTimer->start(APP_SEEK_TIMEOUT);
                     emit q->searchingApp();
+                    if (!tryLaunchOrPrompt()) {
+                        m_ComputerManager->startPolling();
+                        m_PollingStarted = true;
+                        m_TimeoutTimer->start(APP_SEEK_TIMEOUT);
+                    }
                 } else {
                     m_State = StateFailure;
                     QString msg = QObject::tr("Computer %1 has not been paired. "
@@ -95,35 +148,29 @@ public:
             break;
         // Occurs when a computer is updated
         case Event::ComputerUpdated:
-            if (m_State == StateSeekApp) {
-                int index = getAppIndex();
-                if (-1 != index) {
-                    app = m_Computer->appList[index];
-                    m_TimeoutTimer->stop();
-                    if (isNotStreaming() || isStreamingApp(app)) {
-                        m_State = StateStartSession;
-                        session = new Session(m_Computer, app, m_Preferences);
-                        emit q->sessionCreated(app.name, session);
-                    } else {
-                        emit q->appQuitRequired(getCurrentAppName());
-                    }
-                }
+            if (m_State == StateSeekApp && event.computer == m_Computer) {
+                tryLaunchOrPrompt();
             }
             break;
         // Occurs when there was another app running on computer and user accepted quit
         // confirmation dialog
         case Event::AppQuitRequested:
-            if (m_State == StateSeekApp) {
+            if (m_State == StateWaitQuitConfirm) {
+                m_State = StateQuittingApp;
                 m_ComputerManager->quitRunningApp(m_Computer);
             }
             break;
-        // Occurs when the previous app quit has been completed, handles quitting errors if any
-        // happened. ComputerUpdated event's handler handles session start when previous app has
-        // quit.
+        // Occurs when the previous app quit has been completed
         case Event::AppQuitCompleted:
-            if (m_State == StateSeekApp && !event.errorMessage.isEmpty()) {
-                m_State = StateFailure;
-                emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
+            if (m_State == StateQuittingApp) {
+                if (event.errorMessage.isEmpty()) {
+                    m_State = StateStartSession;
+                    Session* session = new Session(m_Computer, m_App, m_Preferences);
+                    emit q->sessionCreated(m_App.name, session);
+                } else {
+                    m_State = StateFailure;
+                    emit q->failed(QObject::tr("Quitting app failed, reason: %1").arg(event.errorMessage));
+                }
             }
             break;
         // Occurs when computer or app search timed out
@@ -133,6 +180,7 @@ public:
                 emit q->failed(QObject::tr("Failed to connect to %1").arg(m_ComputerName));
             }
             if (m_State == StateSeekApp) {
+                stopAppPolling();
                 m_State = StateFailure;
                 emit q->failed(QObject::tr("Failed to find application %1").arg(m_AppName));
             }
@@ -150,16 +198,6 @@ public:
         return -1;
     }
 
-    bool isNotStreaming() const
-    {
-        return m_Computer->currentGameId == 0;
-    }
-
-    bool isStreamingApp(NvApp app) const
-    {
-        return m_Computer->currentGameId == app.id;
-    }
-
     QString getCurrentAppName() const
     {
         for (const NvApp& app : std::as_const(m_Computer->appList)) {
@@ -174,11 +212,13 @@ public:
     QString m_ComputerName;
     QString m_AppName;
     StreamingPreferences *m_Preferences;
-    ComputerManager *m_ComputerManager;
+    QPointer<ComputerManager> m_ComputerManager;
     ComputerSeeker *m_ComputerSeeker;
-    NvComputer *m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
+    NvApp m_App;
     State m_State;
     QTimer *m_TimeoutTimer;
+    bool m_PollingStarted = false;
 };
 
 Launcher::Launcher(QString computer, QString app,
@@ -199,6 +239,8 @@ Launcher::Launcher(QString computer, QString app,
 
 Launcher::~Launcher()
 {
+    Q_D(Launcher);
+    d->stopAppPolling();
 }
 
 void Launcher::execute(ComputerManager *manager)
@@ -222,7 +264,7 @@ bool Launcher::isExecuted() const
     return d->m_State != StateInit;
 }
 
-void Launcher::onComputerFound(NvComputer *computer)
+void Launcher::onComputerFound(QSharedPointer<NvComputer> computer)
 {
     Q_D(Launcher);
     Event event(Event::ComputerFound);
@@ -230,7 +272,7 @@ void Launcher::onComputerFound(NvComputer *computer)
     d->handleEvent(event);
 }
 
-void Launcher::onComputerUpdated(NvComputer *computer)
+void Launcher::onComputerUpdated(QSharedPointer<NvComputer> computer)
 {
     Q_D(Launcher);
     Event event(Event::ComputerUpdated);

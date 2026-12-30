@@ -14,7 +14,6 @@
 
 VTBaseRenderer::VTBaseRenderer(IFFmpegRenderer::RendererType type) :
     IFFmpegRenderer(type),
-    m_HdrMetadataChanged(false),
     m_MasteringDisplayColorVolume(nullptr),
     m_ContentLightLevelInfo(nullptr) {
 
@@ -62,10 +61,10 @@ bool VTBaseRenderer::checkDecoderCapabilities(id<MTLDevice> device, PDECODER_PAR
             return false;
         }
 
-        // HEVC Main10 requires more extensive checks because there's no
-        // simple API to check for Main10 hardware decoding, and if we don't
+        // 10-bit HEVC requires more extensive checks because there's no
+        // simple API to check for 10-bit hardware decoding, and if we don't
         // have it, we'll silently get software decoding with horrible performance.
-        if (params->videoFormat == VIDEO_FORMAT_H265_MAIN10) {
+        if (params->videoFormat & VIDEO_FORMAT_MASK_10BIT) {
             // Exclude all GPUs earlier than macOSGPUFamily2
             // https://developer.apple.com/documentation/metal/mtlfeatureset/mtlfeatureset_macos_gpufamily2_v1
             if ([device supportsFamily:MTLGPUFamilyMac2]) {
@@ -156,7 +155,7 @@ void VTBaseRenderer::setHdrMode(bool enabled) {
             m_MasteringDisplayColorVolume = CFDataCreate(nullptr, (const UInt8*)&mdcv, sizeof(mdcv));
         }
 
-        if (hdrMetadata.maxContentLightLevel != 0 && hdrMetadata.maxFrameAverageLightLevel != 0) {
+        if (hdrMetadata.maxContentLightLevel != 0 || hdrMetadata.maxFrameAverageLightLevel != 0) {
             // This data is all in big-endian
             struct {
                 uint16_t max_content_light_level;
@@ -169,6 +168,4 @@ void VTBaseRenderer::setHdrMode(bool enabled) {
             m_ContentLightLevelInfo = CFDataCreate(nullptr, (const UInt8*)&cll, sizeof(cll));
         }
     }
-
-    m_HdrMetadataChanged = true;
 }

@@ -18,7 +18,7 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: 'recursive'
           fetch-depth: 1
@@ -32,31 +32,48 @@ jobs:
             qml6-module-qtqml-workerscript qml6-module-qtquick-window qml6-module-qtquick python3-pip nasm libgbm-dev libdrm-dev libfreetype-dev libasound2-dev \
             libdbus-1-dev libegl1-mesa-dev libgl1-mesa-dev libgles2-mesa-dev libglu1-mesa-dev libibus-1.0-dev libpulse-dev libudev-dev libx11-dev libxcursor-dev \
             libxext-dev libxi-dev libxinerama-dev libxkbcommon-dev libxrandr-dev libxss-dev libxt-dev libxv-dev libxxf86vm-dev libxcb-dri3-dev libx11-xcb-dev \
-            libxfixes-dev libxtst-dev wayland-protocols libopus-dev libvdpau-dev libgl-dev libpipewire-0.3-dev liburing-dev vulkan-sdk cmake
+            libxfixes-dev libxtst-dev wayland-protocols libopus-dev libvdpau-dev libgl-dev libpipewire-0.3-dev liburing-dev libexpat1-dev vulkan-sdk cmake
           sudo pip3 install meson
           mkdir -p dep_root/{bin,include,lib}
           echo "DEP_ROOT=$PWD/dep_root" >> "${GITHUB_ENV}"
           echo "$PWD/dep_root/bin" >> "${GITHUB_PATH}"
 
+      - name: Checkout libusb
+        uses: actions/checkout@v7
+        with:
+          repository: libusb/libusb
+          ref: v1.0.30
+          path: deps/libusb
+
+      - name: Build libusb
+        working-directory: deps/libusb
+        run: |
+          ./bootstrap.sh
+          ./configure --disable-static
+          make -j$(nproc)
+          sudo make install
+          sudo ldconfig
+
       - name: Checkout SDL3
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: libsdl-org/SDL
-          ref: release-3.4.12
+          ref: e02f6860c2290c527e01edbcd0647add4863ab33
           path: deps/SDL
 
       - name: Build SDL3
         working-directory: deps/SDL
         run: |
-          cmake -DSDL_KMSDRM=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_INSTALL_DOCS=OFF -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON -S . -B build
+          cmake -DSDL_KMSDRM=OFF -DSDL_TEST_LIBRARY=OFF -DSDL_INSTALL_DOCS=OFF -DSDL_HIDAPI_LIBUSB=ON -DSDL_HIDAPI_LIBUSB_SHARED=ON -DCMAKE_INTERPROCEDURAL_OPTIMIZATION=ON -S . -B build
+          grep -rqE '#define[[:space:]]+SDL_LIBUSB_DYNAMIC[[:space:]]+"libusb-1\.0\.so\.0"' build/include-config-*
           cmake --build build -j
           sudo cmake --install build
 
       - name: Checkout sdl2-compat
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: libsdl-org/sdl2-compat
-          ref: release-2.32.70
+          ref: 70eb2f9ca687eefa25400b2d1cca5c7a835da98f
           path: deps/sdl2-compat
 
       - name: Build sdl2-compat
@@ -67,7 +84,7 @@ jobs:
           sudo cmake --install build
 
       - name: Checkout SDL_ttf
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: libsdl-org/SDL_ttf
           ref: a883e490e30fb44a5336ea3dcb990c6982c5216f
@@ -83,7 +100,7 @@ jobs:
           sudo make install
 
       - name: Checkout libva
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: intel/libva
           ref: 2.24.1
@@ -93,15 +110,15 @@ jobs:
         working-directory: deps/libva
         run: |
           ./autogen.sh
-          ./configure --enable-x11
+          ./configure --enable-x11=yes --enable-glx=no --enable-drm=no --enable-wayland=no
           make -j$(nproc)
           sudo make install
 
       - name: Checkout libplacebo
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: haasn/libplacebo
-          ref: 2d0979fb54e025e904c7372666fffbf5dae40f66
+          ref: v7.387.0
           path: deps/libplacebo
           submodules: 'recursive'
 
@@ -115,9 +132,9 @@ jobs:
       - name: Build dav1d
         working-directory: deps
         env:
-          DAV1D_VER: 1.5.3
+          DAV1D_VER: 1.5.5
         run: |
-          git clone --branch $DAV1D_VER --depth 1 https://code.videolan.org/videolan/dav1d.git
+          git clone --branch $DAV1D_VER --depth 1 https://github.com/videolan/dav1d.git
           pushd dav1d
           meson setup build -Ddefault_library=static -Dbuildtype=release -Denable_tools=false -Denable_tests=false
           ninja -C build
@@ -125,10 +142,10 @@ jobs:
           popd
 
       - name: Checkout FFmpeg
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: FFmpeg/FFmpeg
-          ref: n8.1.1
+          ref: n9.1
           path: deps/FFmpeg
 
       - name: Build FFmpeg
@@ -144,6 +161,21 @@ jobs:
           make -j$(nproc)
           sudo make install
 
+      - name: Checkout OpenSSL
+        uses: actions/checkout@v7
+        with:
+          repository: openssl/openssl
+          ref: openssl-3.5.10
+          path: deps/openssl
+
+      - name: Build OpenSSL
+        working-directory: deps/openssl
+        run: |
+          ./Configure --prefix=/usr/local --openssldir=/etc/ssl --libdir=lib shared \
+            no-tests no-apps no-docs no-legacy no-module no-autoload-config
+          make -j$(nproc)
+          sudo make install_sw
+
       - name: Install linuxdeploy
         working-directory: dep_root/bin
         run: |
@@ -157,7 +189,7 @@ jobs:
           scripts/build-appimage.sh
 
       - name: Upload Binaries
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Moonlight-LinuxAppImage-${{ env.CI_VERSION }}
           path: build/installer-release/Moonlight-${{ env.CI_VERSION }}-x86_64.AppImage

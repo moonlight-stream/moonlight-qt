@@ -3,9 +3,6 @@
 #include "identitymanager.h"
 #include "nvhttp.h"
 
-#include <openssl/x509.h>
-#include <openssl/evp.h>
-
 class NvPairingManager
 {
 public:
@@ -25,31 +22,20 @@ public:
     pair(QString appVersion, QString pin, QSslCertificate& serverCert);
 
 private:
-    QByteArray
-    generateRandomBytes(int length);
+    struct ComputerSnapshot
+    {
+        NvAddress activeAddress;
+        uint16_t activeHttpsPort;
+        QSslCertificate serverCert;
+        bool useTrueUid;
+        bool isCaTrusted;
+        QString serverId;
 
-    QByteArray
-    saltPin(const QByteArray& salt, QString pin);
+        explicit ComputerSnapshot(NvComputer* computer);
+    };
 
-    QByteArray
-    encrypt(const QByteArray& plaintext, const QByteArray& key);
-
-    QByteArray
-    decrypt(const QByteArray& ciphertext, const QByteArray& key);
-
-    QByteArray
-    getSignatureFromCert(X509* cert);
-
-    QByteArray
-    getSignatureFromPemCert(const QByteArray& certificate);
-
-    bool
-    verifySignature(const QByteArray& data, const QByteArray& signature, const QByteArray& serverCertificate);
-
-    QByteArray
-    signMessage(const QByteArray& message);
+    explicit NvPairingManager(const ComputerSnapshot& snapshot);
 
     NvHTTP m_Http;
-    X509* m_Cert;
-    EVP_PKEY* m_PrivateKey;
+    QString m_ExpectedServerId;
 };

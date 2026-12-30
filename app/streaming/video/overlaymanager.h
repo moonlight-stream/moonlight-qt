@@ -1,6 +1,10 @@
 #pragma once
 
-#include <QString>
+#include <QByteArray>
+#include <QMutex>
+
+#include <atomic>
+#include <string>
 
 #include "SDL_compat.h"
 #include <SDL_ttf.h>
@@ -28,10 +32,8 @@ public:
     ~OverlayManager();
 
     bool isOverlayEnabled(OverlayType type);
-    char* getOverlayText(OverlayType type);
+    std::string getOverlayText(OverlayType type);
     void updateOverlayText(OverlayType type, const char* text);
-    int getOverlayMaxTextLength();
-    void setOverlayTextUpdated(OverlayType type);
     void setOverlayState(OverlayType type, bool enabled);
     SDL_Color getOverlayColor(OverlayType type);
     int getOverlayFontSize(OverlayType type);
@@ -40,20 +42,21 @@ public:
     void setOverlayRenderer(IOverlayRenderer* renderer);
 
 private:
-    void notifyOverlayUpdated(OverlayType type);
+    void notifyOverlayUpdatedLocked(OverlayType type);
     SDL_Surface* RenderTextOutlinedWrapped(TTF_Font* font, const char* text, SDL_Color textColor, SDL_Color outlineColor, int outlineWidth, int wrapWidth);
 
     struct {
-        bool enabled;
-        int fontSize;
-        SDL_Color color;
-        char text[1024];
+        std::atomic<bool> enabled {false};
+        int fontSize = 0;
+        SDL_Color color = {};
+        char text[1024] = {};
 
-        TTF_Font* font;
-        SDL_Surface* surface;
+        TTF_Font* font = nullptr;
+        SDL_Surface* surface = nullptr;
     } m_Overlays[OverlayMax];
     IOverlayRenderer* m_Renderer;
     QByteArray m_FontData;
+    QMutex m_OverlayLock;
 };
 
 }

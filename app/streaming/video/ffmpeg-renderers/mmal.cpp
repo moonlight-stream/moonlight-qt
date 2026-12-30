@@ -13,7 +13,9 @@
 #include <SDL_syswm.h>
 
 #include <QDir>
-#include <QTextStream>
+#include <QFile>
+
+#include <string.h>
 
 MmalRenderer::MmalRenderer()
     : IFFmpegRenderer(RendererType::MMAL),
@@ -89,7 +91,7 @@ void MmalRenderer::updateDisplayRegion()
 {
     MMAL_STATUS_T status;
     int currentPosX, currentPosY;
-    MMAL_DISPLAYREGION_T dr;
+    MMAL_DISPLAYREGION_T dr = {};
 
     dr.hdr.id = MMAL_PARAMETER_DISPLAYREGION;
     dr.hdr.size = sizeof(MMAL_DISPLAYREGION_T);
@@ -242,6 +244,12 @@ int MmalRenderer::getDecoderColorspace()
     return COLORSPACE_REC_709;
 }
 
+int MmalRenderer::getDecoderColorRange()
+{
+    // MMAL_COLOR_SPACE_ITUR_BT709 assumes limited range content
+    return COLOR_RANGE_LIMITED;
+}
+
 void MmalRenderer::InputPortCallback(MMAL_PORT_T*, MMAL_BUFFER_HEADER_T* buffer)
 {
     mmal_buffer_header_release(buffer);
@@ -339,16 +347,16 @@ void MmalRenderer::renderFrame(AVFrame* frame)
     // Update the destination display region in case the window moved
     updateDisplayRegion();
 
+    // Prevent the buffer from being freed during av_frame_free()
+    // until rendering is complete. The reference is dropped in
+    // InputPortCallback().
+    mmal_buffer_header_acquire(buffer);
+
     status = mmal_port_send_buffer(m_InputPort, buffer);
     if (status != MMAL_SUCCESS) {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                      "mmal_port_send_buffer() failed: %x (%s)",
                      status, mmal_status_to_string(status));
-    }
-    else {
-        // Prevent the buffer from being freed during av_frame_free()
-        // until rendering is complete. The reference is dropped in
-        // InputPortCallback().
-        mmal_buffer_header_acquire(buffer);
+        mmal_buffer_header_release(buffer);
     }
 }

@@ -194,7 +194,7 @@ void SLVideoDecoder::notifyOverlayUpdated(Overlay::OverlayType type)
         m_Overlay = nullptr;
     }
 
-    if (!overlayEnabled) {
+    if (!overlayEnabled || m_ViewportWidth <= 0 || m_ViewportHeight <= 0) {
         SDL_FreeSurface(newSurface);
         return;
     }
@@ -218,7 +218,7 @@ void SLVideoDecoder::notifyOverlayUpdated(Overlay::OverlayType type)
     // Position the status overlay at the bottom left corner
     float flWidth = (float)newSurface->w / m_ViewportWidth;
     float flHeight = (float)newSurface->h / m_ViewportHeight;
-    SLVideo_SetOverlayDisplayArea(m_Overlay, 0.0f, 1.0f - flHeight, flWidth, flHeight);
+    SLVideo_SetOverlayDisplayArea(m_Overlay, 0.0f, SDL_max(0.0f, 1.0f - flHeight), flWidth, flHeight);
 
     // We're done with the surface now
     SDL_FreeSurface(newSurface);

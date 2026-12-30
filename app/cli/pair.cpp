@@ -2,7 +2,6 @@
 
 #include "backend/computermanager.h"
 #include "backend/computerseeker.h"
-#include <QCoreApplication>
 #include <QTimer>
 
 #define COMPUTER_SEEK_TIMEOUT 10000
@@ -29,11 +28,11 @@ public:
     };
 
     Event(Type type)
-        : type(type), computerManager(nullptr), computer(nullptr) {}
+        : type(type), computerManager(nullptr) {}
 
     Type type;
     ComputerManager *computerManager;
-    NvComputer *computer;
+    QSharedPointer<NvComputer> computer;
     QString errorMessage;
 };
 
@@ -117,7 +116,7 @@ public:
     QString m_PredefinedPin;
     ComputerManager *m_ComputerManager;
     ComputerSeeker *m_ComputerSeeker;
-    NvComputer *m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     State m_State;
     QTimer *m_TimeoutTimer;
 };
@@ -154,7 +153,7 @@ bool Launcher::isExecuted() const
     return d->m_State != StateInit;
 }
 
-void Launcher::onComputerFound(NvComputer *computer)
+void Launcher::onComputerFound(QSharedPointer<NvComputer> computer)
 {
     Q_D(Launcher);
     Event event(Event::ComputerFound);
@@ -169,7 +168,7 @@ void Launcher::onTimeout()
     d->handleEvent(event);
 }
 
-void Launcher::onPairingCompleted(NvComputer* computer, QString error)
+void Launcher::onPairingCompleted(QSharedPointer<NvComputer> computer, QString error)
 {
     Q_D(Launcher);
     Event event(Event::PairingCompleted);

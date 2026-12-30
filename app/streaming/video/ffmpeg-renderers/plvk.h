@@ -11,6 +11,9 @@
 #include <libplacebo/vulkan.h>
 
 #ifdef Q_OS_DARWIN
+#include <memory>
+#include <vector>
+
 class MetalVulkanTextureFactory {
 public:
     MetalVulkanTextureFactory(pl_vulkan vulkan);
@@ -20,8 +23,11 @@ public:
     void unmapVideoToolboxFromPlacebo(pl_frame* mappedFrame);
 
 private:
+    void releaseCompletedTextures();
+
     pl_vulkan m_Vulkan;
     /* CVMetalTextureCacheRef */ void* m_TextureCache = nullptr;
+    std::vector<pl_tex> m_PendingTextures;
 };
 
 // Work around direct-to-display mode sometimes (but not always!) blocking us
@@ -35,6 +41,10 @@ private:
 
 #endif
 
+#if defined(PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH) && !defined(PLVK_USE_EARLY_RENDER_TO_WAIT)
+#error "PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH requires PLVK_USE_EARLY_RENDER_TO_WAIT"
+#endif
+
 class PlVkRenderer : public IFFmpegRenderer {
 public:
     PlVkRenderer(AVHWDeviceType hwDeviceType = AV_HWDEVICE_TYPE_NONE, IFFmpegRenderer *backendRenderer = nullptr);
@@ -43,7 +53,7 @@ public:
     virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary** options) override;
     virtual void renderFrame(AVFrame* frame) override;
     virtual bool testRenderFrame(AVFrame* frame) override;
-    virtual void waitToRender() override;
+    virtual bool waitToRender() override;
     virtual void cleanupRenderContext() override;
     virtual void notifyOverlayUpdated(Overlay::OverlayType) override;
     virtual bool notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO) override;
@@ -59,8 +69,14 @@ private:
     static void unlockQueue(AVHWDeviceContext *dev_ctx, uint32_t queue_family, uint32_t index);
     static void overlayUploadComplete(void* opaque);
 
+#ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
+    bool shouldMonitorSwapchainDepth() const {
+        return m_VkPresentMode == VK_PRESENT_MODE_FIFO_KHR && m_SwapchainDepth < 2;
+    }
     void beginRenderTiming();
-    void endRenderTiming();
+    void recordRenderWaitTiming();
+    void endRenderTiming(uint64_t renderTimeUs, uint64_t queueDelayUs);
+#endif
 
     bool createSwapchain(int depth);
     bool createOverlay(pl_overlay* overlay, SDL_Surface* surface);
@@ -85,21 +101,24 @@ private:
 
 #ifdef PLVK_USE_DYNAMIC_SWAPCHAIN_DEPTH
     int m_DelayedPresents = 0;
-    Uint32 m_RenderStartTime = 0;
+    uint64_t m_RenderStartTimeUs = 0;
+    uint64_t m_LastWaitTimeUs = 0;
+    bool m_HasValidWaitTiming = false;
+    int m_DisplayFps = 0;
+    int m_EffectiveFps = 0;
+    int m_LastDrawableWidth = 0;
+    int m_LastDrawableHeight = 0;
 #endif
 
     // SDL state
     SDL_Window* m_Window = nullptr;
-
-    // Stream state
-    int m_MaxVideoFps;
 
     // The libplacebo rendering state
     pl_log m_Log = nullptr;
     pl_vk_inst m_PlVkInstance = nullptr;
     VkSurfaceKHR m_VkSurface = VK_NULL_HANDLE;
     int m_SwapchainDepth = 0;
-    VkPresentModeKHR m_VkPresentMode;
+    VkPresentModeKHR m_VkPresentMode = VK_PRESENT_MODE_FIFO_KHR;
     pl_vulkan m_Vulkan = nullptr;
     pl_swapchain m_Swapchain = nullptr;
     pl_renderer m_Renderer = nullptr;

@@ -1,7 +1,11 @@
 #include "streamutils.h"
 
 #include <Qt>
+#include <QAtomicInt>
 #include <QDir>
+
+#include <stdio.h>
+#include <string.h>
 
 #ifdef Q_OS_DARWIN
 #include <ApplicationServices/ApplicationServices.h>
@@ -9,6 +13,9 @@
 
 #ifdef Q_OS_WINDOWS
 #include <Windows.h>
+#if defined(_MSC_VER) && defined(Q_PROCESSOR_X86)
+#include <intrin.h>
+#endif
 #endif
 
 #ifdef Q_OS_UNIX
@@ -38,12 +45,15 @@
 #include <asm/hwprobe.h>
 #include <sys/syscall.h>
 #else
-#define __NR_riscv_hwprobe 258
 struct riscv_hwprobe {
     int64_t key;
     uint64_t value;
 };
 #define RISCV_HWPROBE_KEY_IMA_EXT_0 4
+#endif
+
+#ifndef __NR_riscv_hwprobe
+#define __NR_riscv_hwprobe 258
 #endif
 
 // RISC-V Scalar AES [E]ncryption and [D]ecryption
@@ -222,12 +232,14 @@ bool StreamUtils::hasFastAes()
     // Everything that runs Catalina and later has AES-NI or ARMv8 crypto instructions
     return true;
 #elif (defined(Q_OS_FREEBSD) || defined(Q_OS_OPENBSD)) && defined(Q_PROCESSOR_ARM) && QT_POINTER_SIZE == 4
-    unsigned long hwcap2 = 0;
-    elf_aux_info(AT_HWCAP2, &hwcap2, sizeof(hwcap2));
+    unsigned long hwcap2;
+    if (elf_aux_info(AT_HWCAP2, &hwcap2, sizeof(hwcap2)) != 0)
+        hwcap2 = 0;
     return (hwcap2 & HWCAP2_AES);
 #elif (defined(Q_OS_FREEBSD) || defined(Q_OS_OPENBSD)) && defined(Q_PROCESSOR_ARM) && QT_POINTER_SIZE == 8
-    unsigned long hwcap = 0;
-    elf_aux_info(AT_HWCAP, &hwcap, sizeof(hwcap));
+    unsigned long hwcap;
+    if (elf_aux_info(AT_HWCAP, &hwcap, sizeof(hwcap)) != 0)
+        hwcap = 0;
     return (hwcap & HWCAP_AES);
 #elif defined(Q_OS_LINUX) && defined(Q_PROCESSOR_ARM) && QT_POINTER_SIZE == 4
     return getauxval(AT_HWCAP2) & HWCAP2_AES;
@@ -261,7 +273,7 @@ bool StreamUtils::getNativeDesktopMode(int displayIndex, SDL_DisplayMode* mode, 
     CGDirectDisplayID displayIds[MAX_DISPLAYS];
     uint32_t displayCount = 0;
     CGGetActiveDisplayList(MAX_DISPLAYS, displayIds, &displayCount);
-    if (displayIndex >= (int)displayCount) {
+    if (displayIndex < 0 || displayIndex >= (int)displayCount) {
         return false;
     }
 
@@ -272,6 +284,12 @@ bool StreamUtils::getNativeDesktopMode(int displayIndex, SDL_DisplayMode* mode, 
     // native on macOS using the SDL API alone. We'll talk to CoreGraphics to
     // find the correct resolution and match it in our SDL list.
     CFArrayRef modeList = CGDisplayCopyAllDisplayModes(displayIds[displayIndex], nullptr);
+    if (modeList == nullptr) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "CGDisplayCopyAllDisplayModes() returned NULL for display %d",
+                     displayIndex);
+        return false;
+    }
     CFIndex count = CFArrayGetCount(modeList);
     for (CFIndex i = 0; i < count; i++) {
         auto cgMode = (CGDisplayModeRef)(CFArrayGetValueAtIndex(modeList, i));
@@ -280,6 +298,20 @@ bool StreamUtils::getNativeDesktopMode(int displayIndex, SDL_DisplayMode* mode, 
             mode->h = static_cast<int>(CGDisplayModeGetHeight(cgMode));
             break;
         }
+    }
+
+    if (mode->w == 0 || mode->h == 0) {
+        CGDisplayModeRef currentMode = CGDisplayCopyDisplayMode(displayIds[displayIndex]);
+        if (currentMode != nullptr) {
+            mode->w = static_cast<int>(CGDisplayModeGetWidth(currentMode));
+            mode->h = static_cast<int>(CGDisplayModeGetHeight(currentMode));
+            CGDisplayModeRelease(currentMode);
+        }
+    }
+
+    if (mode->w == 0 || mode->h == 0) {
+        CFRelease(modeList);
+        return false;
     }
 
     safeArea->x = 0;
@@ -304,7 +336,7 @@ bool StreamUtils::getNativeDesktopMode(int displayIndex, SDL_DisplayMode* mode, 
             auto cgModeHeight = static_cast<int>(CGDisplayModeGetHeight(cgMode));
 
             // If the modes differ by more than 100, we'll assume it's not a notch mode
-            if (mode->w == cgModeWidth && mode->h != cgModeHeight && mode->h <= cgModeHeight + 100) {
+            if (mode->w == cgModeWidth && cgModeHeight < mode->h && mode->h <= cgModeHeight + 100) {
                 safeArea->w = cgModeWidth;
                 safeArea->h = cgModeHeight;
             }
@@ -332,7 +364,7 @@ bool StreamUtils::getNativeDesktopMode(int displayIndex, SDL_DisplayMode* mode, 
 #else
     SDL_assert(SDL_WasInit(SDL_INIT_VIDEO));
 
-    if (displayIndex >= SDL_GetNumVideoDisplays()) {
+    if (displayIndex < 0 || displayIndex >= SDL_GetNumVideoDisplays()) {
         return false;
     }
 

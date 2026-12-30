@@ -4,6 +4,8 @@
 #include "SDL_compat.h"
 #include "settings/streamingpreferences.h"
 
+#include <QSize>
+
 #define SDL_CODE_FRAME_READY 0
 
 #define MAX_SLICES 4
@@ -36,6 +38,7 @@ typedef struct _VIDEO_STATS {
 typedef struct _DECODER_PARAMETERS {
     SDL_Window* window;
     StreamingPreferences::VideoDecoderSelection vds;
+    StreamingPreferences::RendererSelection renderer;
 
     int videoFormat;
     int width;

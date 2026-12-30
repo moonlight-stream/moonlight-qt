@@ -6,11 +6,10 @@
 #include "utils.h"
 
 #include <QtGlobal>
-#include <QDir>
-#include <QGuiApplication>
 
 SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, int streamHeight)
-    : m_MultiController(prefs.multiController),
+    : m_Window(nullptr),
+      m_MultiController(prefs.multiController),
       m_GamepadMouse(prefs.gamepadMouse),
       m_SwapMouseButtons(prefs.swapMouseButtons),
       m_ReverseScrollDirection(prefs.reverseScrollDirection),
@@ -21,23 +20,32 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
       m_PointerRegionLockToggledByUser(false),
       m_FakeMouseCaptureActive(false),
       m_KeyboardCaptureActive(false),
+      m_OverrodeIgnoreDevices(false),
+      m_OverrodeIgnoreDevicesExcept(false),
       m_CaptureSystemKeysMode(prefs.captureSysKeysMode),
       m_MouseCursorCapturedVisibilityState(SDL_DISABLE),
-      m_LongPressTimer(0),
       m_StreamWidth(streamWidth),
       m_StreamHeight(streamHeight),
       m_AbsoluteMouseMode(prefs.absoluteMouseMode),
       m_AbsoluteTouchMode(prefs.absoluteTouchMode),
-      m_DisabledTouchFeedback(false),
-      m_LeftButtonReleaseTimer(0),
-      m_RightButtonReleaseTimer(0),
-      m_DragTimer(0),
-      m_DragButton(0),
-      m_NumFingersDown(0)
+      m_DisabledTouchFeedback(false)
 {
     // System keys are always captured when running without a DE
     if (!WMUtils::isRunningDesktopEnvironment()) {
         m_CaptureSystemKeysMode = StreamingPreferences::CSK_ALWAYS;
+    }
+
+    // SDL3 breaks our auto-capture-on-leave logic because the mouse focus has already
+    // been lost by the time we attempt to call SDL_CaptureMouse(). Fortunately, SDL3's
+    // own auto-capture logic seems to be stable now (unlike SDL2), so we can rely on
+    // that instead of our own hack when running on sdl2-compat.
+    // https://github.com/libsdl-org/SDL/commit/e54001b02809dcebbb822bd0297919c8c76976a1
+    SDL_version ver;
+    SDL_GetVersion(&ver);
+    m_NeedsManualCaptureOnLeave = !(ver.major == 2 && ver.minor >= 30 && ver.patch >= 50) && !SDL_GetHint("SDL3_VERSION");
+    if (m_NeedsManualCaptureOnLeave) {
+        // Disable the buggy auto-capture on earlier SDL2 builds
+        SDL_SetHint(SDL_HINT_MOUSE_AUTO_CAPTURE, "0");
     }
 
     // Allow gamepad input when the app doesn't have focus if requested
@@ -126,12 +134,6 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_OldIgnoreDevicesExcept = SDL_GetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
 
     QString streamIgnoreDevices = qgetenv("STREAM_GAMECONTROLLER_IGNORE_DEVICES");
-    QString streamIgnoreDevicesExcept = qgetenv("STREAM_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
-
-    if (!streamIgnoreDevices.isEmpty() && !streamIgnoreDevices.endsWith(',')) {
-        streamIgnoreDevices += ',';
-    }
-    streamIgnoreDevices += m_OldIgnoreDevices;
 
     // STREAM_IGNORE_DEVICE_GUIDS allows to specify additional devices to be ignored when starting
     // the stream in case the scope of STREAM_GAMECONTROLLER_IGNORE_DEVICES is too broad. One such
@@ -150,8 +152,23 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     // For SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, we use the union of SDL_GAMECONTROLLER_IGNORE_DEVICES
     // and STREAM_GAMECONTROLLER_IGNORE_DEVICES while streaming. STREAM_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT
     // overrides SDL_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT while streaming.
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, streamIgnoreDevices.toUtf8());
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, streamIgnoreDevicesExcept.toUtf8());
+    // Use SDL_HINT_OVERRIDE so these can override SDL_GAMECONTROLLER_IGNORE_DEVICES* environment variables.
+    if (!streamIgnoreDevices.isEmpty()) {
+        if (!m_OldIgnoreDevices.isEmpty()) {
+            if (!streamIgnoreDevices.endsWith(',')) {
+                streamIgnoreDevices += ',';
+            }
+            streamIgnoreDevices += m_OldIgnoreDevices;
+        }
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, streamIgnoreDevices.toUtf8(), SDL_HINT_OVERRIDE);
+        m_OverrodeIgnoreDevices = true;
+    }
+
+    if (qEnvironmentVariableIsSet("STREAM_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT")) {
+        QString streamIgnoreDevicesExcept = qgetenv("STREAM_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT");
+        SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, streamIgnoreDevicesExcept.toUtf8(), SDL_HINT_OVERRIDE);
+        m_OverrodeIgnoreDevicesExcept = true;
+    }
 
     // We must initialize joystick explicitly before gamecontroller in order
     // to ensure we receive gamecontroller attach events for gamepads where
@@ -198,9 +215,8 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
     m_GamepadMask = getAttachedGamepadMask();
 
     SDL_zero(m_GamepadState);
-    SDL_zero(m_LastTouchDownEvent);
-    SDL_zero(m_LastTouchUpEvent);
-    SDL_zero(m_TouchDownEvent);
+    SDL_zero(m_AbsTouch);
+    SDL_zero(m_RelTouch);
 }
 
 SdlInputHandler::~SdlInputHandler()
@@ -220,10 +236,9 @@ SdlInputHandler::~SdlInputHandler()
         }
     }
 
-    SDL_RemoveTimer(m_LongPressTimer);
-    SDL_RemoveTimer(m_LeftButtonReleaseTimer);
-    SDL_RemoveTimer(m_RightButtonReleaseTimer);
-    SDL_RemoveTimer(m_DragTimer);
+    cancelTouchTimer(m_AbsTouch.longPressTimer);
+    cancelTouchTimer(m_RelTouch.dragTimer);
+    cancelTouchTimer(m_RelTouch.tapReleaseTimer);
 
 #if !SDL_VERSION_ATLEAST(2, 0, 9)
     SDL_QuitSubSystem(SDL_INIT_HAPTIC);
@@ -240,8 +255,28 @@ SdlInputHandler::~SdlInputHandler()
     SDL_SetHint(SDL_HINT_JOYSTICK_ALLOW_BACKGROUND_EVENTS, "0");
 
     // Restore the ignored devices
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, m_OldIgnoreDevices.toUtf8());
-    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, m_OldIgnoreDevicesExcept.toUtf8());
+    if (m_OverrodeIgnoreDevices) {
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+        if (m_OldIgnoreDevices.isNull()) {
+            SDL_ResetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES);
+        }
+        else
+#endif
+        {
+            SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES, m_OldIgnoreDevices.toUtf8(), SDL_HINT_OVERRIDE);
+        }
+    }
+    if (m_OverrodeIgnoreDevicesExcept) {
+#if SDL_VERSION_ATLEAST(2, 24, 0)
+        if (m_OldIgnoreDevicesExcept.isNull()) {
+            SDL_ResetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT);
+        }
+        else
+#endif
+        {
+            SDL_SetHintWithPriority(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, m_OldIgnoreDevicesExcept.toUtf8(), SDL_HINT_OVERRIDE);
+        }
+    }
 
 #ifdef STEAM_LINK
     // Hide SDL's cursor on Steam Link after quitting the stream.
@@ -257,43 +292,6 @@ void SdlInputHandler::setWindow(SDL_Window *window)
     m_Window = window;
 }
 
-void SdlInputHandler::raiseAllKeys()
-{
-    if (m_KeysDown.isEmpty()) {
-        return;
-    }
-
-    SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "Raising %d keys",
-                (int)m_KeysDown.count());
-
-    for (auto keyDown : std::as_const(m_KeysDown)) {
-        LiSendKeyboardEvent(keyDown, KEY_ACTION_UP, 0);
-    }
-
-    m_KeysDown.clear();
-}
-
-void SdlInputHandler::notifyMouseLeave()
-{
-    // SDL on Windows doesn't send the mouse button up until the mouse re-enters the window
-    // after leaving it. This breaks some of the Aero snap gestures, so we'll capture it to
-    // allow us to receive the mouse button up events later.
-    //
-    // On macOS and X11, capturing the mouse allows us to receive mouse motion outside the
-    // window (button up already worked without capture).
-    if (m_AbsoluteMouseMode && isCaptureActive()) {
-        // NB: Not using SDL_GetGlobalMouseState() because we want our state not the system's
-        Uint32 mouseState = SDL_GetMouseState(nullptr, nullptr);
-        for (Uint32 button = SDL_BUTTON_LEFT; button <= SDL_BUTTON_X2; button++) {
-            if (mouseState & SDL_BUTTON(button)) {
-                SDL_CaptureMouse(SDL_TRUE);
-                break;
-            }
-        }
-    }
-}
-
 void SdlInputHandler::notifyFocusLost()
 {
     // Release mouse cursor when another window is activated (e.g. by using ALT+TAB).
@@ -307,6 +305,10 @@ void SdlInputHandler::notifyFocusLost()
     // Raise all keys that are currently pressed. If we don't do this, certain keys
     // used in shortcuts that cause focus loss (such as Alt+Tab) may get stuck down.
     raiseAllKeys();
+
+    // Reset touch gesture state and release any held touch-emulated mouse buttons
+    // in case the OS drops SDL_FINGERUP events across focus loss.
+    resetTouchState();
 }
 
 void SdlInputHandler::notifyFocusGained()
@@ -408,9 +410,17 @@ void SdlInputHandler::setCaptureActive(bool active)
                 motionEvent.y = mouseY;
                 handleMouseMotionEvent(&motionEvent);
             }
+            else {
+                // Keep the cursor visible when outside the video region
+                m_MouseWasInVideoRegion = false;
+                SDL_ShowCursor(SDL_ENABLE);
+            }
         }
     }
     else {
+        releasePendingMouseCapture();
+        m_MouseWasInVideoRegion = false;
+
         if (m_FakeMouseCaptureActive) {
             // Display the cursor again
             SDL_ShowCursor(SDL_ENABLE);
@@ -450,5 +460,116 @@ void SdlInputHandler::handleTouchFingerEvent(SDL_TouchFingerEvent* event)
     }
     else {
         handleRelativeFingerEvent(event);
+    }
+}
+
+Uint32 SdlInputHandler::touchTimerCallback(Uint32, void* param)
+{
+    // Push an event to the main thread so touch timers never race with
+    // touch state updates, mouse button releases, or handler teardown.
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_TOUCH_TIMER;
+    event.user.data1 = param;
+    SDL_PushEvent(&event);
+
+    return 0;
+}
+
+bool SdlInputHandler::isTouchFingerLost(SDL_TouchID touchId, SDL_FingerID fingerId)
+{
+    int numFingers = SDL_GetNumTouchFingers(touchId);
+    for (int i = 0; i < numFingers; i++) {
+        SDL_Finger* finger = SDL_GetTouchFinger(touchId, i);
+        if (finger != nullptr && finger->id == fingerId) {
+            return false;
+        }
+    }
+
+    SDL_Event events[32];
+    int count = SDL_PeepEvents(events, (int)SDL_arraysize(events), SDL_PEEKEVENT, SDL_FINGERUP, SDL_FINGERUP);
+    if (count < 0 || count == (int)SDL_arraysize(events)) {
+        // Conservatively assume a matching SDL_FINGERUP may still be queued
+        return false;
+    }
+
+    for (int i = 0; i < count; i++) {
+        if (events[i].tfinger.touchId == touchId && events[i].tfinger.fingerId == fingerId) {
+            return false;
+        }
+    }
+
+    return true;
+}
+
+bool SdlInputHandler::startTouchTimer(TouchTimer& timer, Uint32 delayMs)
+{
+    static uintptr_t s_NextTouchTimerToken = 0;
+
+    cancelTouchTimer(timer);
+
+    timer.token = ++s_NextTouchTimerToken;
+    if (timer.token == 0) {
+        timer.token = ++s_NextTouchTimerToken;
+    }
+
+    timer.id = SDL_AddTimer(delayMs, touchTimerCallback, (void*)timer.token);
+    if (timer.id == 0) {
+        timer.token = 0;
+        return false;
+    }
+
+    return true;
+}
+
+void SdlInputHandler::cancelTouchTimer(TouchTimer& timer)
+{
+    if (timer.id != 0) {
+        SDL_RemoveTimer(timer.id);
+        timer.id = 0;
+    }
+    timer.token = 0;
+}
+
+bool SdlInputHandler::consumeTouchTimer(TouchTimer& timer, uintptr_t token)
+{
+    if (token == 0 || timer.token != token) {
+        return false;
+    }
+
+    timer.id = 0;
+    timer.token = 0;
+    return true;
+}
+
+void SdlInputHandler::resetTouchState()
+{
+    cancelTouchTimer(m_AbsTouch.longPressTimer);
+    if (m_AbsTouch.pressedButton != 0) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, m_AbsTouch.pressedButton);
+    }
+    SDL_zero(m_AbsTouch);
+
+    cancelTouchTimer(m_RelTouch.dragTimer);
+    cancelTouchTimer(m_RelTouch.tapReleaseTimer);
+    if (m_RelTouch.dragButton != 0) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, m_RelTouch.dragButton);
+    }
+    if (m_RelTouch.tapReleaseButton != 0) {
+        LiSendMouseButtonEvent(BUTTON_ACTION_RELEASE, m_RelTouch.tapReleaseButton);
+    }
+    SDL_zero(m_RelTouch);
+}
+
+void SdlInputHandler::handleTouchTimerExpired(uintptr_t token)
+{
+    if (consumeTouchTimer(m_AbsTouch.longPressTimer, token)) {
+        handleLongPressTimerExpired();
+    }
+    else if (consumeTouchTimer(m_RelTouch.dragTimer, token)) {
+        handleDragTimerExpired();
+    }
+    else if (consumeTouchTimer(m_RelTouch.tapReleaseTimer, token)) {
+        handleTapReleaseTimerExpired();
     }
 }

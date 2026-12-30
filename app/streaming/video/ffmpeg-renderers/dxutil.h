@@ -22,9 +22,9 @@ public:
                 // Block these for HEVC to avoid hybrid decode
                 return (videoFormat & VIDEO_FORMAT_MASK_H265) != 0;
             case 0x1900: // Skylake
-                // Blacklist these for HEVC Main10 to avoid hybrid decode.
+                // Blacklist these for 10-bit HEVC to avoid hybrid decode.
                 // Regular HEVC Main is fine though.
-                if (videoFormat == VIDEO_FORMAT_H265_MAIN10) {
+                if ((videoFormat & VIDEO_FORMAT_MASK_H265) && (videoFormat & VIDEO_FORMAT_MASK_10BIT)) {
                     return true;
                 }
             default:

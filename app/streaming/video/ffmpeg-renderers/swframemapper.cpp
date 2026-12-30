@@ -45,7 +45,6 @@ bool SwFrameMapper::initializeReadBackFormat(AVBufferRef* hwFrameCtxRef, AVFrame
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "av_hwframe_map() is unsupported (error: %d)",
                         err);
-            SDL_assert(err == AVERROR(ENOSYS));
         }
     }
 
@@ -142,12 +141,12 @@ AVFrame* SwFrameMapper::getSwFrameFromHwFrame(AVFrame* hwFrame)
             av_frame_free(&swFrame);
             return nullptr;
         }
-
-        // av_hwframe_transfer_data() doesn't transfer metadata
-        // (and can even nuke existing metadata in dst), so we
-        // will propagate metadata manually afterwards.
-        av_frame_copy_props(swFrame, hwFrame);
     }
+
+    // av_hwframe_map() and av_hwframe_transfer_data() don't transfer metadata
+    // (and can even nuke existing metadata in dst), so we will propagate
+    // metadata manually afterwards.
+    av_frame_copy_props(swFrame, hwFrame);
 
     return swFrame;
 }

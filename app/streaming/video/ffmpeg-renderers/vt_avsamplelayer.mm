@@ -9,6 +9,8 @@
 #include <Limelight.h>
 #include <streaming/session.h>
 
+#include <QtGlobal>
+
 #include <mach/mach_time.h>
 #import <Cocoa/Cocoa.h>
 #import <VideoToolbox/VideoToolbox.h>
@@ -39,7 +41,6 @@ public:
           m_FormatDesc(nullptr),
           m_StreamView(nullptr),
           m_DisplayLink(nullptr),
-          m_LastColorSpace(-1),
           m_ColorSpace(nullptr),
           m_VsyncMutex(nullptr),
           m_VsyncPassed(nullptr)
@@ -179,17 +180,21 @@ public:
         return true;
     }
 
-    virtual void waitToRender() override
+    virtual bool waitToRender() override
     {
         if (m_DisplayLink != nullptr) {
             // Vsync is enabled, so wait for a swap before returning
             SDL_LockMutex(m_VsyncMutex);
-            if (SDL_CondWaitTimeout(m_VsyncPassed, m_VsyncMutex, 100) == SDL_MUTEX_TIMEDOUT) {
+            int err = SDL_CondWaitTimeout(m_VsyncPassed, m_VsyncMutex, 100);
+            SDL_UnlockMutex(m_VsyncMutex);
+            if (err == SDL_MUTEX_TIMEDOUT) {
                 SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                             "V-sync wait timed out after 100 ms");
+                return false;
             }
-            SDL_UnlockMutex(m_VsyncMutex);
         }
+
+        return true;
     }
 
     // Caller frees frame after we return
@@ -219,16 +224,38 @@ public:
         // these attachments for consistent behavior.
         CVBufferRemoveAttachment(pixBuf, kCVImageBufferPixelAspectRatioKey);
 
-        // Reset m_ColorSpace if the colorspace changes. This can happen when
-        // a game enters HDR mode (Rec 601 -> Rec 2020).
-        int colorspace = getFrameColorspace(frame);
-        if (colorspace != m_LastColorSpace) {
+        // Ensure the CVPixelBuffer's clean aperture matches the cropped AVFrame dimensions.
+        // FFmpeg doesn't currently set this attachment when it trims padding.
+        CGRect cleanRect = CVImageBufferGetCleanRect(pixBuf);
+        if (cleanRect.size.width > frame->width || cleanRect.size.height > frame->height) {
+            size_t bufWidth = CVPixelBufferGetWidth(pixBuf);
+            size_t bufHeight = CVPixelBufferGetHeight(pixBuf);
+            int cropWidth = qMin(frame->width, (int)bufWidth);
+            int cropHeight = qMin(frame->height, (int)bufHeight);
+
+            // Assume padding is on the right and bottom (top-left origin at 0, 0).
+            // Clean aperture offsets are relative to the center of the image buffer.
+            NSDictionary* cleanAperture = @{
+                (__bridge NSString*)kCVImageBufferCleanApertureWidthKey: @(cropWidth),
+                (__bridge NSString*)kCVImageBufferCleanApertureHeightKey: @(cropHeight),
+                (__bridge NSString*)kCVImageBufferCleanApertureHorizontalOffsetKey: @(((double)cropWidth - (double)bufWidth) / 2.0),
+                (__bridge NSString*)kCVImageBufferCleanApertureVerticalOffsetKey: @(((double)cropHeight - (double)bufHeight) / 2.0),
+            };
+            CVBufferRemoveAttachment(pixBuf, kCVImageBufferPreferredCleanApertureKey);
+            CVBufferSetAttachment(pixBuf, kCVImageBufferCleanApertureKey,
+                                  (__bridge CFDictionaryRef)cleanAperture,
+                                  kCVAttachmentMode_ShouldPropagate);
+        }
+
+        // Reset m_ColorSpace if the frame format changes. This can happen when
+        // a game enters or exits HDR mode (Rec 601 -> Rec 2020 or Rec 2020 SDR <-> PQ).
+        if (hasFrameFormatChanged(frame)) {
             if (m_ColorSpace != nullptr) {
                 CGColorSpaceRelease(m_ColorSpace);
                 m_ColorSpace = nullptr;
             }
 
-            switch (colorspace) {
+            switch (getFrameColorspace(frame)) {
             case COLORSPACE_REC_709:
                 m_ColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceITUR_709);
                 break;
@@ -245,20 +272,21 @@ public:
                 m_ColorSpace = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
                 break;
             }
-
-            m_LastColorSpace = colorspace;
         }
 
         if (m_ColorSpace != nullptr) {
             CVBufferSetAttachment(pixBuf, kCVImageBufferCGColorSpaceKey, m_ColorSpace, kCVAttachmentMode_ShouldPropagate);
         }
 
-        // Attach HDR metadata if it has been provided by the host
-        if (m_MasteringDisplayColorVolume != nullptr) {
-            CVBufferSetAttachment(pixBuf, kCVImageBufferMasteringDisplayColorVolumeKey, m_MasteringDisplayColorVolume, kCVAttachmentMode_ShouldPropagate);
-        }
-        if (m_ContentLightLevelInfo != nullptr) {
-            CVBufferSetAttachment(pixBuf, kCVImageBufferContentLightLevelInfoKey, m_ContentLightLevelInfo, kCVAttachmentMode_ShouldPropagate);
+        // Attach HDR metadata if it has been provided by the host and not already
+        // present in the bitstream (which is frame-synchronized).
+        if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
+            if (m_MasteringDisplayColorVolume != nullptr && !CVBufferHasAttachment(pixBuf, kCVImageBufferMasteringDisplayColorVolumeKey)) {
+                CVBufferSetAttachment(pixBuf, kCVImageBufferMasteringDisplayColorVolumeKey, m_MasteringDisplayColorVolume, kCVAttachmentMode_ShouldPropagate);
+            }
+            if (m_ContentLightLevelInfo != nullptr && !CVBufferHasAttachment(pixBuf, kCVImageBufferContentLightLevelInfoKey)) {
+                CVBufferSetAttachment(pixBuf, kCVImageBufferContentLightLevelInfoKey, m_ContentLightLevelInfo, kCVAttachmentMode_ShouldPropagate);
+            }
         }
 
         // If the format has changed or doesn't exist yet, construct it with the
@@ -266,6 +294,7 @@ public:
         if (!m_FormatDesc || !CMVideoFormatDescriptionMatchesImageBuffer(m_FormatDesc, pixBuf)) {
             if (m_FormatDesc != nullptr) {
                 CFRelease(m_FormatDesc);
+                m_FormatDesc = nullptr;
             }
             status = CMVideoFormatDescriptionCreateForImageBuffer(kCFAllocatorDefault,
                                                                   pixBuf, &m_FormatDesc);
@@ -376,7 +405,6 @@ public:
                 else {
                     SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
                                 "Unable to rasterize layer due to missing NSScreen");
-                    SDL_assert(false);
                 }
             }
 
@@ -428,7 +456,9 @@ public:
         }
 
         // Update text contents
-        [m_OverlayTextFields[type] setStringValue: [NSString stringWithUTF8String:Session::get()->getOverlayManager().getOverlayText(type)]];
+        std::string overlayText = Session::get()->getOverlayManager().getOverlayText(type);
+        NSString* nsOverlayText = [NSString stringWithUTF8String:overlayText.c_str()];
+        [m_OverlayTextFields[type] setStringValue:nsOverlayText ? nsOverlayText : @""];
 
         // Unhide if it's enabled
         [m_OverlayTextFields[type] setHidden: !Session::get()->getOverlayManager().isOverlayEnabled(type)];
@@ -457,6 +487,11 @@ public:
         return COLORSPACE_REC_601;
     }
 
+    int getDecoderColorRange() override
+    {
+        return COLOR_RANGE_LIMITED;
+    }
+
     int getDecoderCapabilities() override
     {
         return CAPABILITY_REFERENCE_FRAME_INVALIDATION_HEVC |
@@ -482,7 +517,6 @@ private:
     dispatch_block_t m_OverlayUpdateBlocks[Overlay::OverlayMax];
     NSTextField* m_OverlayTextFields[Overlay::OverlayMax];
     CVDisplayLinkRef m_DisplayLink;
-    int m_LastColorSpace;
     CGColorSpaceRef m_ColorSpace;
     SDL_mutex* m_VsyncMutex;
     SDL_cond* m_VsyncPassed;

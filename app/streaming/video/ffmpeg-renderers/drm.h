@@ -10,9 +10,16 @@
 #include <xf86drm.h>
 #include <xf86drmMode.h>
 
-#include <set>
-#include <unordered_map>
+#include <algorithm>
+#include <atomic>
+#include <inttypes.h>
 #include <mutex>
+#include <optional>
+#include <set>
+#include <string>
+#include <unordered_map>
+#include <utility>
+#include <vector>
 
 // This is only defined in Linux 6.8+ headers
 #ifndef DRM_CAP_ATOMIC_ASYNC_PAGE_FLIP
@@ -166,7 +173,7 @@ class DrmRenderer : public IFFmpegRenderer {
         }
 
         bool isValid() const {
-            return m_ObjectType != 0;
+            return m_ObjectId != 0;
         }
 
         void load(int fd, uint32_t objectId, uint32_t objectType) {
@@ -459,8 +466,13 @@ class DrmRenderer : public IFFmpegRenderer {
             return ret;
         }
 
+        std::unique_lock<std::recursive_mutex> lockTransaction() {
+            return std::unique_lock<std::recursive_mutex>(m_Lock);
+        }
+
         void disablePlane(const DrmPropertyMap& plane) {
             if (plane.isValid()) {
+                std::lock_guard lg { m_Lock };
                 configurePlane(plane, 0, 0, 0, 0, 0, 0, 0, 0, 0);
                 flipPlane(plane, 0, 0);
             }
@@ -476,34 +488,32 @@ class DrmRenderer : public IFFmpegRenderer {
                             "Restoring previously active plane: %u",
                             plane.objectId());
 
-                {
-                    std::lock_guard lg { m_Lock };
-                    auto &pb = m_PlaneBuffers[plane.objectId()];
+                std::lock_guard lg { m_Lock };
+                auto &pb = m_PlaneBuffers[plane.objectId()];
 
-                    // Free any pending buffers first
-                    if (pb.pendingFbId) {
-                        drmModeRmFB(m_Fd, pb.pendingFbId);
-                        pb.pendingFbId = 0;
-                    }
-                    if (pb.pendingDumbBuffer) {
-                        struct drm_mode_destroy_dumb destroyBuf = {};
-                        destroyBuf.handle = pb.pendingDumbBuffer;
-                        drmIoctl(m_Fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroyBuf);
-                        pb.pendingDumbBuffer = 0;
-                    }
-
-                    // Since we restore the FB_ID, remember that we need to swap
-                    // pending buffers to current after committing in apply().
-                    // This would normally be done in flipPlane(), but we can't
-                    // use that here as it takes ownership of the FB.
-                    //
-                    // Since we cleared our pending buffers, the result is that
-                    // apply() will free the current buffers and believe that no
-                    // buffers are currently set. This will ensure it doesn't
-                    // later free the restored FB_ID (which would happen if we
-                    // used flipPlane() normally).
-                    pb.modified = true;
+                // Free any pending buffers first
+                if (pb.pendingFbId) {
+                    drmModeRmFB(m_Fd, pb.pendingFbId);
+                    pb.pendingFbId = 0;
                 }
+                if (pb.pendingDumbBuffer) {
+                    struct drm_mode_destroy_dumb destroyBuf = {};
+                    destroyBuf.handle = pb.pendingDumbBuffer;
+                    drmIoctl(m_Fd, DRM_IOCTL_MODE_DESTROY_DUMB, &destroyBuf);
+                    pb.pendingDumbBuffer = 0;
+                }
+
+                // Since we restore the FB_ID, remember that we need to swap
+                // pending buffers to current after committing in apply().
+                // This would normally be done in flipPlane(), but we can't
+                // use that here as it takes ownership of the FB.
+                //
+                // Since we cleared our pending buffers, the result is that
+                // apply() will free the current buffers and believe that no
+                // buffers are currently set. This will ensure it doesn't
+                // later free the restored FB_ID (which would happen if we
+                // used flipPlane() normally).
+                pb.modified = true;
 
                 // Restore the old plane properties and FB_ID
                 restoreToInitial(plane);
@@ -626,33 +636,33 @@ class DrmRenderer : public IFFmpegRenderer {
                     }
                 }
 
+                if (!m_AtomicReq) {
+                    // Nothing to apply
+                    return true;
+                }
+
                 // Take ownership of the current atomic request to commit it and
                 // allow other threads to queue up changes for the next one.
                 std::swap(req, m_AtomicReq);
                 std::swap(pendingBuffers, m_PlaneBuffers);
             }
 
-            if (!req) {
-                // Nothing to apply
-                return true;
-            }
-
             // Try an async flip if requested
             int err = drmModeAtomicCommit(m_Fd, req,
-                                          m_AsyncFlip ? DRM_MODE_PAGE_FLIP_ASYNC : DRM_MODE_ATOMIC_ALLOW_MODESET,
+                                          m_AsyncFlip ? DRM_MODE_PAGE_FLIP_ASYNC : 0,
                                           nullptr);
 
-            if (m_AsyncFlip) {
-                if (err == 0) {
-                    m_AsyncCommits++;
-                }
-                else {
-                    // The driver may not support async flips (especially if we changed a non-FB_ID property),
-                    // so try again with a regular flip if we get an error from the async flip attempt.
-                    //
-                    // We pass DRM_MODE_ATOMIC_ALLOW_MODESET because changing HDR state may require a modeset.
-                    err = drmModeAtomicCommit(m_Fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
-                }
+            if (m_AsyncFlip && err == 0) {
+                m_AsyncCommits++;
+            }
+            else if (err != 0) {
+                // The driver may not support async flips (especially if we changed a non-FB_ID property)
+                // or the commit may require a modeset (changing HDR state), so try again with
+                // DRM_MODE_ATOMIC_ALLOW_MODESET.
+                //
+                // We don't pass DRM_MODE_ATOMIC_ALLOW_MODESET on every commit because amdgpu on
+                // DCN < 3.2 performs a full update for every commit that allows a modeset.
+                err = drmModeAtomicCommit(m_Fd, req, DRM_MODE_ATOMIC_ALLOW_MODESET, nullptr);
             }
 
             if (err == 0) {
@@ -770,19 +780,20 @@ public:
     virtual bool testRenderFrame(AVFrame* frame) override;
     virtual bool isDirectRenderingSupported() override;
     virtual int getDecoderColorspace() override;
+    virtual int getDecoderColorRange() override;
     virtual void setHdrMode(bool enabled) override;
     virtual void notifyOverlayUpdated(Overlay::OverlayType type) override;
 #ifdef HAVE_EGL
     virtual bool canExportEGL() override;
     virtual AVPixelFormat getEGLImagePixelFormat() override;
-    virtual bool initializeEGL(EGLDisplay dpy, const EGLExtensions &ext) override;
+    virtual bool initializeEGL(IFFmpegRenderer* eglRenderer, EGLDisplay dpy, const EGLExtensions &ext) override;
     virtual ssize_t exportEGLImages(AVFrame *frame, EGLDisplay dpy, EGLImage images[EGL_MAX_PLANES]) override;
 #endif
 
 private:
     const char* getDrmColorEncodingValue(AVFrame* frame);
     const char* getDrmColorRangeValue(AVFrame* frame);
-    bool mapSoftwareFrame(AVFrame* frame, AVDRMFrameDescriptor* mappedFrame);
+    bool mapSoftwareFrame(AVFrame* frame, AVDRMFrameDescriptor* mappedFrame, uint32_t* gemHandle);
     bool addFbForFrame(AVFrame* frame, uint32_t* newFbId, bool testMode);
     bool uploadSurfaceToFb(SDL_Surface *surface, uint32_t* handle, uint32_t* fbId);
     bool mapDumbBuffer(uint32_t handle, size_t size, void** mapping);
@@ -832,7 +843,6 @@ private:
         uint32_t pitch;
         uint64_t size;
         uint8_t* mapping;
-        int primeFd;
     } m_SwFrame[k_SwFrameCount];
 
 #ifdef HAVE_EGL

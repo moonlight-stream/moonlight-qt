@@ -2,6 +2,8 @@
 
 #include <SDL_opengl.h>
 
+#include <string.h>
+
 CUDARenderer::CUDARenderer()
     : IFFmpegRenderer(RendererType::CUDA),
       m_HwContext(nullptr)
@@ -16,9 +18,14 @@ CUDARenderer::~CUDARenderer()
     }
 }
 
-bool CUDARenderer::initialize(PDECODER_PARAMETERS)
+bool CUDARenderer::initialize(PDECODER_PARAMETERS params)
 {
     int err;
+
+    // This renderer only supports NV12 output
+    if (params->videoFormat & (VIDEO_FORMAT_MASK_10BIT | VIDEO_FORMAT_MASK_YUV444)) {
+        return false;
+    }
 
     err = av_hwdevice_ctx_create(&m_HwContext, AV_HWDEVICE_TYPE_CUDA, nullptr, nullptr, 0);
     if (err != 0) {
@@ -101,11 +108,17 @@ bool CUDAGLInteropHelper::registerBoundTextures()
 
     // Register each plane as a separate resource
     for (int i = 0; i < NV12_PLANES; i++) {
-        GLint tex;
+        GLint tex = 0;
 
         // Get the ID of this plane's texture
         glActiveTexture(GL_TEXTURE0 + i);
         glGetIntegerv(GL_TEXTURE_BINDING_2D, &tex);
+        if (tex == 0) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION, "No GL texture bound to slot %d", i);
+            err = 211; // CUDA_ERROR_NOT_MAPPED
+            unregisterTextures();
+            goto Exit;
+        }
 
         // Register it with CUDA
         err = m_Funcs->cuGraphicsGLRegisterImage(&m_Resources[i], tex, GL_TEXTURE_2D, CU_GRAPHICS_REGISTER_FLAGS_WRITE_DISCARD);
@@ -187,6 +200,8 @@ bool CUDAGLInteropHelper::copyCudaFrameToTextures(AVFrame* frame)
             goto UnmapExit;
         }
 
+        size_t planeWidthBytes = (size_t)(i == 0 ? frame->width : AV_CEIL_RSHIFT(frame->width, 1) * 2);
+
         // Do the copy
         CUDA_MEMCPY2D cu2d = {
             .srcMemoryType = CU_MEMORYTYPE_DEVICE,
@@ -194,9 +209,9 @@ bool CUDAGLInteropHelper::copyCudaFrameToTextures(AVFrame* frame)
             .srcPitch = (size_t)frame->linesize[i],
             .dstMemoryType = CU_MEMORYTYPE_ARRAY,
             .dstArray = cudaArray,
-            .dstPitch = (size_t)frame->width >> i,
-            .WidthInBytes = (size_t)frame->width,
-            .Height = (size_t)frame->height >> i
+            .dstPitch = planeWidthBytes,
+            .WidthInBytes = planeWidthBytes,
+            .Height = (size_t)(i == 0 ? frame->height : AV_CEIL_RSHIFT(frame->height, 1))
         };
         err = m_Funcs->cuMemcpy2D(&cu2d);
         if (err != CUDA_SUCCESS) {

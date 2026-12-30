@@ -61,6 +61,7 @@ Item {
             height: stageSpinner.height
             font.pointSize: 20
             verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
 
             wrapMode: Text.Wrap
         }

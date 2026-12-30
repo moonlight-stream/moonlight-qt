@@ -47,6 +47,7 @@ NavigableDialog {
 
             id: dialogLabel
             text: dialogText + ((helpText && (standardButtons & Dialog.Help)) ? (helpTextSeparator + helpText) : "")
+            textFormat: Text.PlainText
             wrapMode: Text.Wrap
             elide: Label.ElideRight
 

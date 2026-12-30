@@ -7,6 +7,12 @@
 #include "streaming/video/decoder.h"
 #include "streaming/video/overlaymanager.h"
 
+#ifdef HAVE_EGL
+#include <QString>
+#include <QStringList>
+#include <unistd.h>
+#endif
+
 extern "C" {
 #include <libavcodec/avcodec.h>
 #include <libavutil/pixdesc.h>
@@ -125,8 +131,13 @@ public:
     EGLExtensions(EGLDisplay dpy);
     ~EGLExtensions() {}
     bool isSupported(const QString &extension) const;
+    bool versionAtLeast(int major, int minor) const;
+    int getMajorVersion() const;
+    int getMinorVersion() const;
 private:
     const QStringList m_Extensions;
+    int m_MajorVersion;
+    int m_MinorVersion;
 };
 
 #endif
@@ -135,7 +146,7 @@ private:
 #define RENDERER_ATTRIBUTE_1080P_MAX 0x02
 #define RENDERER_ATTRIBUTE_HDR_SUPPORT 0x04
 #define RENDERER_ATTRIBUTE_NO_BUFFERING 0x08
-#define RENDERER_ATTRIBUTE_FORCE_PACING 0x10
+#define RENDERER_ATTRIBUTE_SELF_PACING 0x10
 
 class IFFmpegRenderer : public Overlay::IOverlayRenderer {
 public:
@@ -155,10 +166,24 @@ public:
         VTMetal,
     };
 
-    IFFmpegRenderer(RendererType type) : m_Type(type) {}
+    IFFmpegRenderer(RendererType type) : m_Type(type), m_RenderLock(SDL_CreateMutex()) {}
+    virtual ~IFFmpegRenderer() {
+        SDL_DestroyMutex(m_RenderLock);
+    }
+
+    // Synchronizes with renderFrame(), setHdrMode(), and notifyWindowChanged()
+    void acquireRenderLock() {
+        SDL_LockMutex(m_RenderLock);
+    }
+    void releaseRenderLock() {
+        SDL_UnlockMutex(m_RenderLock);
+    }
 
     virtual bool initialize(PDECODER_PARAMETERS params) = 0;
     virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary** options) = 0;
+
+    // Synchronized via the render lock
+    // NOT synchronized with notifyOverlayUpdated()
     virtual void renderFrame(AVFrame* frame) = 0;
 
     enum class InitFailureReason
@@ -188,9 +213,19 @@ public:
 
     // Called for threaded renderers to allow them to wait prior to us latching
     // the next frame for rendering (as opposed to waiting on buffer swap with
-    // an older frame already queued for display).
-    virtual void waitToRender() {
+    // an older frame already queued for display). Returns false if the renderer
+    // is not yet ready to render and Pacer should retry waiting; implementations
+    // returning false must block or throttle before returning to avoid busy-spinning.
+    virtual bool waitToRender() {
         // Don't wait by default
+        return true;
+    }
+
+    // Called by Pacer under the render lock around renderFrame() with the
+    // LiGetMicroseconds() enqueue timestamp of the oldest frame dropped from
+    // the render queue before dequeuing (or 0 if no older frames were dropped).
+    void notifyRenderQueueBacklog(uint64_t oldestQueuedFrameUs) {
+        m_OldestQueuedFrameUs = oldestQueuedFrameUs;
     }
 
     // Called on the same thread as renderFrame() during destruction of the renderer
@@ -224,8 +259,8 @@ public:
     }
 
     virtual int getDecoderColorRange() {
-        // Limited is the default
-        return COLOR_RANGE_LIMITED;
+        // Full is the default
+        return COLOR_RANGE_FULL;
     }
 
     virtual int getFrameColorspace(const AVFrame* frame) {
@@ -247,10 +282,16 @@ public:
     }
 
     virtual bool isFrameFullRange(const AVFrame* frame) {
-        // This handles the case where the color range is unknown,
-        // so that we use Limited color range which is the default
-        // behavior for Moonlight.
-        return frame->color_range == AVCOL_RANGE_JPEG;
+        switch (frame->color_range) {
+        case AVCOL_RANGE_JPEG:
+            return true;
+        case AVCOL_RANGE_MPEG:
+            return false;
+        default:
+            // If the color range is not populated, assume the encoder
+            // is sending the color range that we requested.
+            return getDecoderColorRange() == COLOR_RANGE_FULL;
+        }
     }
 
     virtual bool isRenderThreadSupported() {
@@ -281,6 +322,7 @@ public:
         return getPreferredPixelFormat(videoFormat) == pixelFormat;
     }
 
+    // Synchronized via the render lock
     virtual void setHdrMode(bool) {
         // Nothing
     }
@@ -290,6 +332,7 @@ public:
         return true;
     }
 
+    // Synchronized via the render lock
     virtual bool notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO) {
         // Assume the renderer cannot handle window state changes
         return false;
@@ -488,6 +531,13 @@ public:
     }
 
     // IOverlayRenderer
+    //
+    // NB: May be called from an arbitrary thread concurrently with renderFrame(),
+    // setHdrMode(), and notifyWindowUpdated(), however it does not race with
+    // prepareToRender(), cleanupRenderContext(), initialize(), etc.
+    //
+    // NB2: This must NOT call acquireRenderLock() due to the possibility of a
+    // deadlock during Pacer shutdown.
     virtual void notifyOverlayUpdated(Overlay::OverlayType) override {
         // Nothing
     }
@@ -502,7 +552,8 @@ public:
         return AV_PIX_FMT_NONE;
     }
 
-    virtual bool initializeEGL(EGLDisplay,
+    virtual bool initializeEGL(IFFmpegRenderer*,
+                               EGLDisplay,
                                const EGLExtensions &) {
         return false;
     }
@@ -526,10 +577,26 @@ public:
 #endif
 
 protected:
-    InitFailureReason m_InitFailureReason;
+    uint64_t getOldestQueuedFrameUs() const {
+        return m_OldestQueuedFrameUs;
+    }
+
+    // Returns the queue delay in microseconds for frame at nowUs, accounting for
+    // any older frames Pacer dropped from the render queue before dequeuing it.
+    uint64_t getFrameQueueDelayUs(const AVFrame* frame, uint64_t nowUs) const {
+        uint64_t enqueueTimeUs = (frame->pkt_dts > 0) ? (uint64_t)frame->pkt_dts : 0;
+        if (m_OldestQueuedFrameUs > 0 && (enqueueTimeUs == 0 || m_OldestQueuedFrameUs < enqueueTimeUs)) {
+            enqueueTimeUs = m_OldestQueuedFrameUs;
+        }
+        return (enqueueTimeUs > 0 && nowUs > enqueueTimeUs) ? (nowUs - enqueueTimeUs) : 0;
+    }
+
+    InitFailureReason m_InitFailureReason = InitFailureReason::Unknown;
 
 private:
     RendererType m_Type;
+    SDL_mutex* m_RenderLock;
+    uint64_t m_OldestQueuedFrameUs = 0;
 
     // Properties watched by hasFrameFormatChanged()
     int m_LastFrameWidth = 0;

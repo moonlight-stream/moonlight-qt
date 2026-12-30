@@ -18,13 +18,13 @@ jobs:
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           submodules: 'recursive'
           fetch-depth: 1
 
       - name: Checkout Steam Link SDK
-        uses: actions/checkout@v5
+        uses: actions/checkout@v7
         with:
           repository: ValveSoftware/steamlink-sdk
           path: steamlink-sdk
@@ -34,7 +34,7 @@ jobs:
         run: STEAMLINK_SDK_PATH=$PWD/steamlink-sdk scripts/build-steamlink-app.sh
 
       - name: Upload Binaries
-        uses: actions/upload-artifact@v6
+        uses: actions/upload-artifact@v7
         with:
           name: Moonlight-SteamLink-${{ env.CI_VERSION }}
           path: build/deploy-release/*

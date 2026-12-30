@@ -1,14 +1,16 @@
 #include "overlaymanager.h"
 #include "path.h"
 
+#include <QString>
+
+#include <string.h>
+
 using namespace Overlay;
 
 OverlayManager::OverlayManager() :
     m_Renderer(nullptr),
     m_FontData(Path::readDataFile("ModeSeven.ttf"))
 {
-    memset(m_Overlays, 0, sizeof(m_Overlays));
-
     m_Overlays[OverlayType::OverlayDebug].color = {0xD0, 0xD0, 0x00, 0xFF};
     m_Overlays[OverlayType::OverlayDebug].fontSize = 20;
 
@@ -50,23 +52,25 @@ OverlayManager::~OverlayManager()
 
 bool OverlayManager::isOverlayEnabled(OverlayType type)
 {
-    return m_Overlays[type].enabled;
+    return m_Overlays[type].enabled.load(std::memory_order_acquire);
 }
 
-char* OverlayManager::getOverlayText(OverlayType type)
+std::string OverlayManager::getOverlayText(OverlayType type)
 {
+    QMutexLocker lock(&m_OverlayLock);
     return m_Overlays[type].text;
 }
 
 void OverlayManager::updateOverlayText(OverlayType type, const char* text)
 {
+    QMutexLocker lock(&m_OverlayLock);
     SDL_utf8strlcpy(m_Overlays[type].text, text, sizeof(m_Overlays[0].text));
-    setOverlayTextUpdated(type);
-}
 
-int OverlayManager::getOverlayMaxTextLength()
-{
-    return sizeof(m_Overlays[0].text);
+    // Only update the overlay state if it's enabled. If it's not enabled,
+    // the renderer has already been notified by setOverlayState().
+    if (m_Overlays[type].enabled.load(std::memory_order_relaxed)) {
+        notifyOverlayUpdatedLocked(type);
+    }
 }
 
 int OverlayManager::getOverlayFontSize(OverlayType type)
@@ -81,20 +85,12 @@ SDL_Surface* OverlayManager::getUpdatedOverlaySurface(OverlayType type)
     return (SDL_Surface*)SDL_AtomicSetPtr((void**)&m_Overlays[type].surface, nullptr);
 }
 
-void OverlayManager::setOverlayTextUpdated(OverlayType type)
-{
-    // Only update the overlay state if it's enabled. If it's not enabled,
-    // the renderer has already been notified by setOverlayState().
-    if (m_Overlays[type].enabled) {
-        notifyOverlayUpdated(type);
-    }
-}
-
 void OverlayManager::setOverlayState(OverlayType type, bool enabled)
 {
-    bool stateChanged = m_Overlays[type].enabled != enabled;
+    QMutexLocker lock(&m_OverlayLock);
+    bool stateChanged = m_Overlays[type].enabled.load(std::memory_order_relaxed) != enabled;
 
-    m_Overlays[type].enabled = enabled;
+    m_Overlays[type].enabled.store(enabled, std::memory_order_release);
 
     if (stateChanged) {
         if (!enabled) {
@@ -102,7 +98,7 @@ void OverlayManager::setOverlayState(OverlayType type, bool enabled)
             m_Overlays[type].text[0] = 0;
         }
 
-        notifyOverlayUpdated(type);
+        notifyOverlayUpdatedLocked(type);
     }
 }
 
@@ -113,10 +109,20 @@ SDL_Color OverlayManager::getOverlayColor(OverlayType type)
 
 void OverlayManager::setOverlayRenderer(IOverlayRenderer* renderer)
 {
+    QMutexLocker lock(&m_OverlayLock);
     m_Renderer = renderer;
+
+    if (m_Renderer != nullptr) {
+        // Notify the new renderer of any overlays that are already enabled
+        for (int i = 0; i < OverlayType::OverlayMax; i++) {
+            if (m_Overlays[i].enabled.load(std::memory_order_relaxed) && m_Overlays[i].text[0] != '\0') {
+                notifyOverlayUpdatedLocked((OverlayType)i);
+            }
+        }
+    }
 }
 
-void OverlayManager::notifyOverlayUpdated(OverlayType type)
+void OverlayManager::notifyOverlayUpdatedLocked(OverlayType type)
 {
     if (m_Renderer == nullptr) {
         return;
@@ -147,7 +153,7 @@ void OverlayManager::notifyOverlayUpdated(OverlayType type)
     // Exchange the old surface with the new one
     SDL_Surface* oldSurface = (SDL_Surface*)SDL_AtomicSetPtr(
         (void**)&m_Overlays[type].surface,
-        m_Overlays[type].enabled ?
+        m_Overlays[type].enabled.load(std::memory_order_relaxed) ?
             // The _Wrapped variant is required for line breaks to work
             RenderTextOutlinedWrapped(m_Overlays[type].font,
                                       m_Overlays[type].text,

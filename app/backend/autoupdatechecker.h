@@ -2,6 +2,7 @@
 
 #include <QObject>
 #include <QNetworkAccessManager>
+#include <QVersionNumber>
 
 class AutoUpdateChecker : public QObject
 {
@@ -18,12 +19,8 @@ private slots:
     void handleUpdateCheckRequestFinished(QNetworkReply* reply);
 
 private:
-    void parseStringToVersionQuad(QString& string, QVector<int>& version);
-
-    int compareVersion(QVector<int>& version1, QVector<int>& version2);
-
     QString getPlatform();
 
-    QVector<int> m_CurrentVersionQuad;
+    QVersionNumber m_CurrentVersion;
     QNetworkAccessManager* m_Nam;
 };

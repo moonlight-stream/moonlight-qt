@@ -6,6 +6,9 @@
 
 #include <QCoreApplication>
 
+#include <exception>
+#include <stdio.h>
+
 #define COMPUTER_SEEK_TIMEOUT 30000
 
 namespace CliListApps
@@ -28,11 +31,11 @@ public:
     };
 
     Event(Type type)
-        : type(type), computerManager(nullptr), computer(nullptr) {}
+        : type(type), computerManager(nullptr) {}
 
     Type type;
     ComputerManager *computerManager;
-    NvComputer *computer;
+    QSharedPointer<NvComputer> computer;
     QString errorMessage;
 };
 
@@ -93,7 +96,7 @@ public:
                     // Otherwise, it becomes complicated as we would have to guess whether ComputerManager
                     // would emit 1 signal (the list did not change) or 2 signals (indicating that the list has changed)
                     try {
-                        NvHTTP http{m_Computer};
+                        NvHTTP http{m_Computer.data()};
 
                         const auto appList = http.getAppList();
                         m_Arguments.isPrintCSV() ? printAppsCSV(appList) : printApps(appList);
@@ -131,13 +134,17 @@ public:
 
     void printAppCSV(NvApp app) const
     {
-        fprintf(stdout, "\"%s\",%d,%s,%s,%s,%s,\"%s\"\n", qPrintable(app.name),
+        QString escapedName = app.name;
+        escapedName.replace('"', "\"\"");
+        QString escapedBoxArtUrl = m_BoxArtManager->loadBoxArt(m_Computer, app).toDisplayString();
+        escapedBoxArtUrl.replace('"', "\"\"");
+        fprintf(stdout, "\"%s\",%d,%s,%s,%s,%s,\"%s\"\n", qPrintable(escapedName),
                                                           app.id,
                                                           app.hdrSupported ? "true" : "false",
                                                           app.isAppCollectorGame ? "true" : "false",
                                                           app.hidden ? "true" : "false",
                                                           app.directLaunch ? "true" : "false",
-                                                          qPrintable(m_BoxArtManager->loadBoxArt(m_Computer, app).toDisplayString()));
+                                                          qPrintable(escapedBoxArtUrl));
     }
 
     Launcher *q_ptr;
@@ -145,7 +152,7 @@ public:
     QString m_ComputerName;
     ComputerSeeker *m_ComputerSeeker;
     BoxArtManager *m_BoxArtManager;
-    NvComputer *m_Computer;
+    QSharedPointer<NvComputer> m_Computer;
     State m_State;
     ListCommandLineParser m_Arguments;
 };
@@ -178,7 +185,7 @@ bool Launcher::isExecuted() const
     return d->m_State != StateInit;
 }
 
-void Launcher::onComputerFound(NvComputer *computer)
+void Launcher::onComputerFound(QSharedPointer<NvComputer> computer)
 {
     Q_D(Launcher);
     Event event(Event::ComputerFound);

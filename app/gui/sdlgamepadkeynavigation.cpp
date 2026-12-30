@@ -4,6 +4,8 @@
 #include <QGuiApplication>
 #include <QWindow>
 
+#include <utility>
+
 #include "settings/mappingmanager.h"
 
 #define AXIS_NAVIGATION_REPEAT_DELAY 150
@@ -51,11 +53,7 @@ void SdlGamepadKeyNavigation::enable()
     // on first init of the GC subsystem. We can't depend on them due to
     // overlapping lifetimes of SdlGamepadKeyNavigation instances, so we
     // will attach ourselves.
-    //
-    // NB: We use SDL_JoystickUpdate() instead of SDL_PumpEvents() because
-    // the latter can do a bit more work that we want (like handling video
-    // events that we intentionally do not want to process yet).
-    SDL_JoystickUpdate();
+    pumpGamepadEvents();
     SDL_FlushEvent(SDL_CONTROLLERDEVICEADDED);
 
     // Open all currently attached game controllers
@@ -85,6 +83,8 @@ void SdlGamepadKeyNavigation::disable()
     updateTimerState();
     Q_ASSERT(!m_PollingTimer->isActive());
 
+    m_ActiveButtonKeys.clear();
+
     while (!m_Gamepads.isEmpty()) {
         SDL_GameControllerClose(m_Gamepads[0]);
         m_Gamepads.removeAt(0);
@@ -103,14 +103,15 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
 {
     SDL_Event event;
 
-    // Update joystick state without pumping other events (see enable() comment)
-    SDL_JoystickUpdate();
+    // Pump all gamepad events before processing
+    pumpGamepadEvents();
 
     // Discard any pending button events on the first poll to avoid picking up
     // stale input data from the stream session (like the quit combo).
     if (m_FirstPoll) {
         SDL_FlushEvent(SDL_CONTROLLERBUTTONDOWN);
         SDL_FlushEvent(SDL_CONTROLLERBUTTONUP);
+        m_ActiveButtonKeys.clear();
         m_FirstPoll = false;
     }
 
@@ -124,81 +125,91 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
             QCoreApplication::instance()->quit();
             break;
         case SDL_CONTROLLERBUTTONDOWN:
-        case SDL_CONTROLLERBUTTONUP:
         {
-            QEvent::Type type =
-                    event.type == SDL_CONTROLLERBUTTONDOWN ?
-                        QEvent::Type::KeyPress : QEvent::Type::KeyRelease;
+            Uint8 rawButton = event.cbutton.button;
+            Uint8 mappedButton = rawButton;
 
             // Swap face buttons if needed
             if (m_Prefs->swapFaceButtons) {
-                switch (event.cbutton.button) {
+                switch (mappedButton) {
                 case SDL_CONTROLLER_BUTTON_A:
-                    event.cbutton.button = SDL_CONTROLLER_BUTTON_B;
+                    mappedButton = SDL_CONTROLLER_BUTTON_B;
                     break;
                 case SDL_CONTROLLER_BUTTON_B:
-                    event.cbutton.button = SDL_CONTROLLER_BUTTON_A;
+                    mappedButton = SDL_CONTROLLER_BUTTON_A;
                     break;
                 case SDL_CONTROLLER_BUTTON_X:
-                    event.cbutton.button = SDL_CONTROLLER_BUTTON_Y;
+                    mappedButton = SDL_CONTROLLER_BUTTON_Y;
                     break;
                 case SDL_CONTROLLER_BUTTON_Y:
-                    event.cbutton.button = SDL_CONTROLLER_BUTTON_X;
+                    mappedButton = SDL_CONTROLLER_BUTTON_X;
                     break;
                 }
             }
 
-            switch (event.cbutton.button) {
+            Qt::Key key = Qt::Key_unknown;
+            Qt::KeyboardModifiers modifiers = Qt::NoModifier;
+
+            switch (mappedButton) {
             case SDL_CONTROLLER_BUTTON_DPAD_UP:
                 if (m_UiNavMode) {
                     // Back-tab
-                    sendKey(type, Qt::Key_Tab, Qt::ShiftModifier);
+                    key = Qt::Key_Tab;
+                    modifiers = Qt::ShiftModifier;
                 }
                 else {
-                    sendKey(type, Qt::Key_Up);
+                    key = Qt::Key_Up;
                 }
                 break;
             case SDL_CONTROLLER_BUTTON_DPAD_DOWN:
-                if (m_UiNavMode) {
-                    sendKey(type, Qt::Key_Tab);
-                }
-                else {
-                    sendKey(type, Qt::Key_Down);
-                }
+                key = m_UiNavMode ? Qt::Key_Tab : Qt::Key_Down;
                 break;
             case SDL_CONTROLLER_BUTTON_DPAD_LEFT:
-                sendKey(type, Qt::Key_Left);
+                key = Qt::Key_Left;
                 break;
             case SDL_CONTROLLER_BUTTON_DPAD_RIGHT:
-                sendKey(type, Qt::Key_Right);
+                key = Qt::Key_Right;
                 break;
             case SDL_CONTROLLER_BUTTON_A:
-                if (m_UiNavMode) {
-                    sendKey(type, Qt::Key_Space);
-                }
-                else {
-                    sendKey(type, Qt::Key_Return);
-                }
+                key = m_UiNavMode ? Qt::Key_Space : Qt::Key_Return;
                 break;
             case SDL_CONTROLLER_BUTTON_B:
-                sendKey(type, Qt::Key_Escape);
+                key = Qt::Key_Escape;
                 break;
             case SDL_CONTROLLER_BUTTON_X:
-                sendKey(type, Qt::Key_Menu);
+                key = Qt::Key_Menu;
                 break;
             case SDL_CONTROLLER_BUTTON_Y:
             case SDL_CONTROLLER_BUTTON_START:
                 // HACK: We use this keycode to inform main.qml
                 // to show the settings when Key_Menu is handled
                 // by the control in focus.
-                sendKey(type, Qt::Key_Hangup);
+                key = Qt::Key_Hangup;
                 break;
             default:
                 break;
             }
+
+            if (key != Qt::Key_unknown) {
+                m_ActiveButtonKeys.insert(qMakePair(event.cbutton.which, rawButton),
+                                          qMakePair(key, modifiers));
+                sendKey(QEvent::Type::KeyPress, key, modifiers);
+            }
+            break;
+        }
+        case SDL_CONTROLLERBUTTONUP:
+        {
+            auto it = m_ActiveButtonKeys.find(qMakePair(event.cbutton.which, event.cbutton.button));
+            if (it != m_ActiveButtonKeys.end()) {
+                Qt::Key key = it.value().first;
+                Qt::KeyboardModifiers modifiers = it.value().second;
+                m_ActiveButtonKeys.erase(it);
+                sendKey(QEvent::Type::KeyRelease, key, modifiers);
+            }
             break;
         }
         case SDL_CONTROLLERDEVICEADDED:
+        {
             SDL_GameController* gc = SDL_GameControllerOpen(event.cdevice.which);
             if (gc != nullptr) {
                 // SDL_CONTROLLERDEVICEADDED can be reported multiple times for the same
@@ -214,6 +225,27 @@ void SdlGamepadKeyNavigation::onPollingTimerFired()
                 }
             }
             break;
+        }
+        case SDL_CONTROLLERDEVICEREMOVED:
+        {
+            for (auto it = m_ActiveButtonKeys.begin(); it != m_ActiveButtonKeys.end();) {
+                if (it.key().first == event.cdevice.which) {
+                    Qt::Key key = it.value().first;
+                    Qt::KeyboardModifiers modifiers = it.value().second;
+                    it = m_ActiveButtonKeys.erase(it);
+                    sendKey(QEvent::Type::KeyRelease, key, modifiers);
+                }
+                else {
+                    ++it;
+                }
+            }
+
+            SDL_GameController* gc = SDL_GameControllerFromInstanceID(event.cdevice.which);
+            if (gc != nullptr && m_Gamepads.removeOne(gc)) {
+                SDL_GameControllerClose(gc);
+            }
+            break;
+        }
         }
     }
 
@@ -283,6 +315,27 @@ void SdlGamepadKeyNavigation::updateTimerState()
 
         // Poll every 50 ms for a new joystick event
         m_PollingTimer->start(50);
+    }
+}
+
+void SdlGamepadKeyNavigation::pumpGamepadEvents()
+{
+#if !defined(STEAM_LINK) && !defined(Q_OS_WIN32)
+    // We avoid using SDL_PumpEvents() when the video subsystem is initialized,
+    // because the SystemPropertyQueryThread might post a queued callback to
+    // shut down the video subsystem. If that runs inside SDL_PumpEvents(),
+    // it can cause a crash. This can happen with libdecor-gtk, which pumps
+    // the same Glib main loop that Qt uses for queued connections.
+    //
+    // NB: We exempt Steam Link and Windows because both platforms keep the
+    // video subsystem initialized all the time, so the race cannot happen.
+    if (SDL_WasInit(SDL_INIT_VIDEO)) {
+        SDL_JoystickUpdate();
+    }
+    else
+#endif
+    {
+        SDL_PumpEvents();
     }
 }
 

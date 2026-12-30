@@ -1,6 +1,7 @@
 #include "mappingfetcher.h"
 #include "path.h"
 
+#include <QDebug>
 #include <QNetworkReply>
 
 MappingFetcher::MappingFetcher(QObject *parent) :

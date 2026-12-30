@@ -2,6 +2,8 @@
 
 #include "renderer.h"
 
+#include <QString>
+
 #include <interface/mmal/mmal.h>
 #include <interface/mmal/util/mmal_util.h>
 #include <interface/mmal/util/mmal_util_params.h>
@@ -18,6 +20,7 @@ public:
     virtual enum AVPixelFormat getPreferredPixelFormat(int videoFormat) override;
     virtual int getRendererAttributes() override;
     virtual int getDecoderColorspace() override;
+    virtual int getDecoderColorRange() override;
 
 private:
     static void InputPortCallback(MMAL_PORT_T* port, MMAL_BUFFER_HEADER_T* buffer);

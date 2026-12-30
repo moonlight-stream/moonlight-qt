@@ -2,7 +2,8 @@
 
 #include "mappingfetcher.h"
 
-#include <QSettings>
+#include <QMap>
+#include <QStringList>
 
 class SdlGamepadMapping
 {

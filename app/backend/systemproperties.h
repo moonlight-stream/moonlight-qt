@@ -2,14 +2,15 @@
 
 #include <QObject>
 #include <QRect>
+#include <QThread>
 
 #include "SDL_compat.h"
+
+class SystemPropertyQueryThread;
 
 class SystemProperties : public QObject
 {
     Q_OBJECT
-
-    friend class SystemPropertyQueryThread;
 
 public:
     SystemProperties();
@@ -19,6 +20,7 @@ public:
     Q_PROPERTY(bool isRunningWayland MEMBER isRunningWayland CONSTANT)
     Q_PROPERTY(bool isRunningXWayland MEMBER isRunningXWayland CONSTANT)
     Q_PROPERTY(bool isWow64 MEMBER isWow64 CONSTANT)
+    Q_PROPERTY(bool isDarwin MEMBER isDarwin CONSTANT)
     Q_PROPERTY(QString friendlyNativeArchName MEMBER friendlyNativeArchName CONSTANT)
     Q_PROPERTY(bool hasDesktopEnvironment MEMBER hasDesktopEnvironment CONSTANT)
     Q_PROPERTY(bool hasBrowser MEMBER hasBrowser CONSTANT)
@@ -49,11 +51,10 @@ signals:
     void maximumResolutionChanged();
     void supportsHdrChanged();
 
-private slots:
-    void updateDecoderProperties(bool hasHardwareAcceleration, bool rendererAlwaysFullScreen, QSize maximumResolution, bool supportsHdr);
-
 private:
-    QThread* systemPropertyQueryThread = nullptr;
+    void updateDecoderProperties();
+
+    SystemPropertyQueryThread* systemPropertyQueryThread = nullptr;
     SDL_Window* testWindow = nullptr;
 
     // Properties set by the constructor
@@ -66,6 +67,7 @@ private:
     bool hasDiscordIntegration;
     QString versionString;
     bool usesMaterial3Theme;
+    bool isDarwin;
 
     // Properties only set if startAsyncLoad() is called
     bool hasHardwareAcceleration;

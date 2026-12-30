@@ -13,6 +13,10 @@
 
 #include <dwmapi.h>
 
+#include <QByteArray>
+
+#include <algorithm>
+
 using Microsoft::WRL::ComPtr;
 
 // Standard DXVA GUIDs for HEVC RExt profiles (redefined for compatibility with pre-24H2 SDKs)
@@ -43,8 +47,14 @@ typedef struct _CSC_CONST_BUF
     // Chroma offset values
     float chromaOffset[2];
 
-    // Max UV coordinates to avoid sampling alignment padding
-    float chromaUVMax[2];
+    // Max luma texcoords to avoid sampling alignment padding
+    float lumaTexMax[2];
+
+    // Max chroma texcoords to avoid sampling alignment padding
+    float chromaTexMax[2];
+
+    // Padding floats to end at a 16-byte boundary
+    float padding2[2];
 } CSC_CONST_BUF, *PCSC_CONST_BUF;
 static_assert(sizeof(CSC_CONST_BUF) % 16 == 0, "Constant buffer sizes must be a multiple of 16");
 
@@ -60,8 +70,11 @@ D3D11VARenderer::D3D11VARenderer(int decoderSelectionPass)
       m_DecoderSelectionPass(decoderSelectionPass),
       m_DevicesWithFL11Support(0),
       m_DevicesWithCodecSupport(0),
-      m_LastColorTrc(AVCOL_TRC_UNSPECIFIED),
+      m_DecodeTextureArraySize(0),
+      m_SwapChainColorTrc(AVCOL_TRC_UNSPECIFIED),
       m_AllowTearing(false),
+      m_FrameWaitableObject(nullptr),
+      m_FrameLatencyWaitCompleted(false),
       m_OverlayLock(0),
       m_HwDeviceContext(nullptr)
 {
@@ -77,6 +90,7 @@ D3D11VARenderer::~D3D11VARenderer()
     SDL_DestroyMutex(m_ContextLock);
 
     m_VideoVertexBuffer.Reset();
+    m_VideoConstantBuffer.Reset();
     for (auto& shader : m_VideoPixelShaders) {
         shader.Reset();
     }
@@ -112,9 +126,15 @@ D3D11VARenderer::~D3D11VARenderer()
     m_RenderR2DFence.Reset();
 
     m_RenderTargetView.Reset();
+
+    if (m_FrameWaitableObject != nullptr) {
+        CloseHandle(m_FrameWaitableObject);
+    }
+
     m_SwapChain.Reset();
 
     m_RenderSharedTextureArray.Reset();
+    m_DecodeTextureArray.Reset();
 
     av_buffer_unref(&m_HwDeviceContext);
     m_DecodeDevice.Reset();
@@ -256,6 +276,7 @@ bool D3D11VARenderer::createDeviceByAdapterIndex(int adapterIndex, bool* adapter
     HRESULT hr;
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> deviceContext;
+    LARGE_INTEGER umdVersion;
 
     SDL_assert(!m_RenderDevice);
     SDL_assert(!m_RenderDeviceContext);
@@ -287,12 +308,25 @@ bool D3D11VARenderer::createDeviceByAdapterIndex(int adapterIndex, bool* adapter
         goto Exit;
     }
 
+    // Query the GPU driver version
+    hr = adapter->CheckInterfaceSupport(__uuidof(IDXGIDevice), &umdVersion);
+    if (FAILED(hr)) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "IDXGIAdapter::CheckInterfaceSupport() failed: %x",
+                     hr);
+        goto Exit;
+    }
+
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                "Detected GPU %d: %S (%x:%x)",
+                "Detected GPU %d: %S (%x:%x) (driver: %u.%u.%u.%u)",
                 adapterIndex,
                 adapterDesc.Description,
                 adapterDesc.VendorId,
-                adapterDesc.DeviceId);
+                adapterDesc.DeviceId,
+                HIWORD(umdVersion.HighPart),
+                LOWORD(umdVersion.HighPart),
+                HIWORD(umdVersion.LowPart),
+                LOWORD(umdVersion.LowPart));
 
     hr = D3D11CreateDevice(adapter.Get(),
                            D3D_DRIVER_TYPE_UNKNOWN,
@@ -371,22 +405,29 @@ bool D3D11VARenderer::createDeviceByAdapterIndex(int adapterIndex, bool* adapter
         separateDevices = SUCCEEDED(hr) && d3d11Options.ExtendedResourceSharing && m_FenceType != SupportedFenceType::None;
 
         if (separateDevices) {
-            // The Radon HD 5570 GPU drivers deadlock when decoding into shared texture arrays, so let's
-            // limit usage of separate devices to FL 11.1+ GPUs to try to exclude old GPU drivers. We'll
-            // exempt Intel GPUs because those have been confirmed to work properly (and the extra fence
-            // that this device separation uses acts as a workaround for a bug in their old drivers where
-            // they don't properly synchronize between decoder output usage and SRV usage).
-            if (featureLevel < D3D_FEATURE_LEVEL_11_1 && adapterDesc.VendorId != 0x8086) {
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Avoiding texture sharing for old pre-FL11.1 GPU");
-                separateDevices = false;
+            // Use minimum precision support to differentiate Vega and later from Polaris and earlier
+            D3D11_FEATURE_DATA_SHADER_MIN_PRECISION_SUPPORT minPrecSupport;
+            hr = m_RenderDevice->CheckFeatureSupport(D3D11_FEATURE_SHADER_MIN_PRECISION_SUPPORT, &minPrecSupport, sizeof(minPrecSupport));
+            if (FAILED(hr)) {
+                minPrecSupport = {};
             }
-            else if (adapterDesc.VendorId == 0x1ED5 || // Moore Threads (texture is all zero/green)
-                     adapterDesc.VendorId == 0x4D4F4351) { // Qualcomm (decoding is unstable/slow on QC710)
-                SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
-                            "Avoiding texture sharing on known broken GPU vendor");
-                separateDevices = false;
-            }
+
+            // This texture array sharing codepath is quite prone to driver bugs.
+            //
+            // Broken GPU vendors/cards/drivers include:
+            // - Moore Threads (texture is all zero/green)
+            // - Qualcomm (decoding is unstable/slow on QC710)
+            // - AMD prior to Vega (Polaris cards display corrupt output - see #2003,
+            //                      HD 5570 drivers deadlock with shared texture arrays)
+            // - Nvidia drivers prior to ~471.11 (Earlier drivers display all zero/green,
+            //                                    We approximate by requiring WDDM 3.0+)
+            //
+            // Due to all these issues, we will only use this path for Intel/AMD and NVIDIA where we know it
+            // provides tangible benefits (performance for the former and VRR support for the latter).
+            separateDevices = adapterDesc.VendorId == 0x8086 || // Intel
+                              (adapterDesc.VendorId == 0x10DE && HIWORD(umdVersion.HighPart) >= 30) || // NVIDIA WDDM 3.0+ (PCI ID)
+                              adapterDesc.VendorId == 'ADVN' || // NVIDIA (WoA)
+                              (adapterDesc.VendorId == 0x1002 && (minPrecSupport.PixelShaderMinPrecision & D3D11_SHADER_MIN_PRECISION_16_BIT)); // AMD Vega+
         }
     }
 
@@ -406,12 +447,10 @@ bool D3D11VARenderer::createDeviceByAdapterIndex(int adapterIndex, bool* adapter
         // significant performance impact of the extra copy. See:
         // https://github.com/moonlight-stream/moonlight-qt/issues/1304
         //
-        // Also bind SRVs when using separate decoding and rendering
-        // devices as this improves render times by about 2x on my
-        // Ryzen 3300U system. The fences we use between decoding
-        // and rendering contexts should hopefully avoid any of the
-        // synchronization issues we've seen between decoder and SRVs.
-        m_BindDecoderOutputTextures = adapterDesc.VendorId == 0x8086 || separateDevices;
+        // Also bind SRVs as this improves render times by about 2x on
+        // my Ryzen 3300U system.
+        m_BindDecoderOutputTextures = adapterDesc.VendorId == 0x8086 ||
+                                      separateDevices;
     }
 
     SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
@@ -439,6 +478,10 @@ Exit:
         *adapterNotFound = !adapter;
     }
     if (!success) {
+        m_DecodeD2RFence.Reset();
+        m_RenderD2RFence.Reset();
+        m_DecodeR2DFence.Reset();
+        m_RenderR2DFence.Reset();
         m_RenderDeviceContext.Reset();
         m_RenderDevice.Reset();
         m_DecodeDeviceContext.Reset();
@@ -544,14 +587,16 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
     // + 1 extra for DWM to hold on to for DirectFlip
     //
     // Even though we allocate 3 front buffers for pre-rendered frames,
-    // they won't actually increase presentation latency because we
-    // always use SyncInterval 0 which replaces the last one.
+    // they won't actually increase presentation latency because we either
+    // use SyncInterval 0 (which replaces the last one) or cap latency to
+    // 1 frame via IDXGISwapChain2::SetMaximumFrameLatency() on a waitable
+    // swapchain.
     //
     // IDXGIDevice1 has a SetMaximumFrameLatency() function, but counter-
-    // intuitively we must avoid it to reduce latency. If we set our max
-    // frame latency to 1 on thedevice, our SyncInterval 0 Present() calls
-    // will block on DWM (acting like SyncInterval 1) rather than doing
-    // the non-blocking present we expect.
+    // intuitively we must avoid it for non-waitable swapchains to reduce
+    // latency. If we set our max frame latency to 1 on the device, our
+    // SyncInterval 0 Present() calls will block on DWM (acting like
+    // SyncInterval 1) rather than doing the non-blocking present we expect.
     //
     // NB: 3 total buffers seems sufficient on NVIDIA hardware but
     // causes performance issues (buffer starvation) on AMD GPUs.
@@ -570,9 +615,19 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
         swapChainDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
     }
 
+    // Use DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT when frame pacing is requested
+    // or in full-screen V-Sync mode so we synchronize with presentation completion rather
+    // than polling D3DKMTWaitForVerticalBlankEvent() (which can stall under VRR/G-Sync).
+    //
     // Use DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING with flip mode for non-vsync case, if possible.
     // NOTE: This is only possible in windowed or borderless windowed mode.
-    if (!params->enableVsync) {
+    if (params->enableVsync) {
+        if (params->enableFramePacing ||
+                (SDL_GetWindowFlags(params->window) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN) {
+            swapChainDesc.Flags |= DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+        }
+    }
+    else {
         BOOL allowTearing = FALSE;
         hr = m_Factory->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING,
                                             &allowTearing,
@@ -644,6 +699,29 @@ bool D3D11VARenderer::initialize(PDECODER_PARAMETERS params)
                      "IDXGIFactory::MakeWindowAssociation() failed: %x",
                      hr);
         return false;
+    }
+
+    if (swapChainDesc.Flags & DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT) {
+        SDL_assert(params->enableVsync);
+
+        // We only want one buffered frame on our waitable swapchain to minimize latency
+        hr = m_SwapChain->SetMaximumFrameLatency(1);
+        if (FAILED(hr)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "IDXGISwapChain2::SetMaximumFrameLatency() failed: %x",
+                         hr);
+            return false;
+        }
+
+        m_FrameWaitableObject = m_SwapChain->GetFrameLatencyWaitableObject();
+        if (m_FrameWaitableObject == nullptr) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "IDXGISwapChain2::GetFrameLatencyWaitableObject() failed");
+            return false;
+        }
+
+        SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
+                    "Using waitable swapchain for V-Sync");
     }
 
     {
@@ -739,8 +817,61 @@ bool D3D11VARenderer::prepareDecoderContextInGetFormat(AVCodecContext *context, 
     return true;
 }
 
+bool D3D11VARenderer::waitToRender()
+{
+    if (m_FrameWaitableObject != nullptr && !m_FrameLatencyWaitCompleted) {
+        // Wait for the swapchain to be ready for the next frame before Pacer
+        // latches the next AVFrame from its queue. This ensures we always render
+        // the freshest available frame with minimal display latency.
+        DWORD result = WaitForSingleObject(m_FrameWaitableObject, 100);
+        if (result == WAIT_OBJECT_0) {
+            m_FrameLatencyWaitCompleted = true;
+        }
+        else if (result == WAIT_TIMEOUT) {
+            // Since Pacer retries waitToRender() until we're ready, check for
+            // device removal here so GPU resets still recover promptly.
+            HRESULT reason = m_RenderDevice->GetDeviceRemovedReason();
+            if (FAILED(reason)) {
+                SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                             "D3D11 device removed while waiting to render: %x",
+                             reason);
+
+                SDL_Event event;
+                event.type = SDL_RENDER_DEVICE_RESET;
+                SDL_PushEvent(&event);
+            }
+            return false;
+        }
+        else {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "WaitForSingleObject(m_FrameWaitableObject) failed: %lu (err=%lu)",
+                         result, GetLastError());
+
+            SDL_Event event;
+            event.type = SDL_RENDER_DEVICE_RESET;
+            SDL_PushEvent(&event);
+            SDL_Delay(10);
+            return false;
+        }
+    }
+
+    return true;
+}
+
 void D3D11VARenderer::renderFrame(AVFrame* frame)
 {
+    SDL_assert(m_FrameWaitableObject == nullptr || m_FrameLatencyWaitCompleted);
+
+    // Skip rendering if swapchain recreation left us without a render target
+    if (!m_RenderTargetView) {
+        return;
+    }
+
+    // Skip frames from a superseded decoder texture pool
+    if (!frame->hw_frames_ctx || (ID3D11Texture2D*)frame->data[0] != m_DecodeTextureArray.Get()) {
+        return;
+    }
+
     // Acquire the context lock for rendering to prevent concurrent
     // access from inside FFmpeg's decoding code
     if (m_DecodeDevice == m_RenderDevice) {
@@ -763,6 +894,7 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         renderOverlay((Overlay::OverlayType)i);
     }
 
+    UINT syncInterval;
     UINT flags;
 
     if (m_AllowTearing) {
@@ -770,18 +902,27 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
 
         // If tearing is allowed, use DXGI_PRESENT_ALLOW_TEARING with syncInterval 0.
         // It is not valid to use any other syncInterval values in tearing mode.
+        syncInterval = 0;
         flags = DXGI_PRESENT_ALLOW_TEARING;
+    }
+    else if (m_FrameWaitableObject != nullptr) {
+        SDL_assert(m_DecoderParams.enableVsync);
+
+        // Synchronize presentation with VBlank (or VRR scanout) and signal the
+        // frame latency waitable object once this frame has been presented.
+        syncInterval = 1;
+        flags = 0;
     }
     else {
         // Otherwise, we'll submit as fast as possible and DWM will discard excess
-        // frames for us. If frame pacing is also enabled or we're in full-screen,
-        // our Vsync source will keep us in sync with VBlank.
+        // frames for us.
+        syncInterval = 0;
         flags = 0;
     }
 
     HRESULT hr;
 
-    if (frame->color_trc != m_LastColorTrc) {
+    if (frame->color_trc != m_SwapChainColorTrc) {
         if (frame->color_trc == AVCOL_TRC_SMPTE2084) {
             // Switch to Rec 2020 PQ (SMPTE ST 2084) colorspace for HDR10 rendering
             hr = m_SwapChain->SetColorSpace1(DXGI_COLOR_SPACE_RGB_FULL_G2084_NONE_P2020);
@@ -801,11 +942,11 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
             }
         }
 
-        m_LastColorTrc = frame->color_trc;
+        m_SwapChainColorTrc = frame->color_trc;
     }
 
     // Present according to the decoder parameters
-    hr = m_SwapChain->Present(0, flags);
+    hr = m_SwapChain->Present(syncInterval, flags);
 
     if (m_DecodeDevice == m_RenderDevice) {
         // Release the context lock
@@ -822,6 +963,11 @@ void D3D11VARenderer::renderFrame(AVFrame* frame)
         event.type = SDL_RENDER_DEVICE_RESET;
         SDL_PushEvent(&event);
         return;
+    }
+
+    if (m_FrameWaitableObject != nullptr) {
+        // Present succeeded, so wait for the waitable object before rendering the next frame
+        m_FrameLatencyWaitCompleted = false;
     }
 }
 
@@ -843,12 +989,11 @@ void D3D11VARenderer::renderOverlay(Overlay::OverlayType type)
     ComPtr<ID3D11ShaderResourceView> overlayTextureResourceView = m_OverlayTextureResourceViews[type];
     SDL_AtomicUnlock(&m_OverlayLock);
 
-    if (!overlayTexture) {
+    if (!overlayTexture || !overlayVertexBuffer) {
         return;
     }
 
-    // If there was a texture, there must also be a vertex buffer and SRV
-    SDL_assert(overlayVertexBuffer);
+    // If there was a texture, there must also be an SRV
     SDL_assert(overlayTextureResourceView);
 
     // Bind vertex buffer
@@ -885,8 +1030,8 @@ void D3D11VARenderer::bindVideoVertexBuffer(bool frameChanged, AVFrame* frame)
 
         // Don't sample from the alignment padding area
         auto framesContext = (AVHWFramesContext*)frame->hw_frames_ctx->data;
-        float uMax = (float)frame->width / framesContext->width;
-        float vMax = (float)frame->height / framesContext->height;
+        float uMax = qMin(1.0f, (float)frame->width / framesContext->width);
+        float vMax = qMin(1.0f, (float)frame->height / framesContext->height);
 
         VERTEX verts[] =
         {
@@ -947,7 +1092,7 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
     }
 
     // If nothing has changed since last frame, we're done
-    if (!frameChanged) {
+    if (!frameChanged && m_VideoConstantBuffer) {
         return;
     }
 
@@ -978,19 +1123,32 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
     constBuf.chromaOffset[0] = chromaOffset[0] / framesContext->width;
     constBuf.chromaOffset[1] = chromaOffset[1] / framesContext->height;
 
-    // Limit chroma texcoords to avoid sampling from alignment texels
-    constBuf.chromaUVMax[0] = frame->width != framesContext->width ?
-                                  ((float)(frame->width - 1) / framesContext->width) : 1.0f;
-    constBuf.chromaUVMax[1] = frame->height != (int)framesContext->height ?
-                                  ((float)(frame->height - 1) / framesContext->height) : 1.0f;
+    const AVPixFmtDescriptor* formatDesc = av_pix_fmt_desc_get(getFrameSwPixelFormat(frame));
+    SDL_assert(formatDesc);
+
+    // Clamp texture coordinates to the last valid texel center when padded
+    // so linear filtering and chroma cositing offsets don't sample alignment padding
+    constBuf.lumaTexMax[0] = frame->width < framesContext->width ?
+                                 ((float)frame->width - 0.5f) / framesContext->width : 1.0f;
+    constBuf.lumaTexMax[1] = frame->height < framesContext->height ?
+                                 ((float)frame->height - 0.5f) / framesContext->height : 1.0f;
+
+    int chromaFrameWidth = formatDesc ? AV_CEIL_RSHIFT(frame->width, formatDesc->log2_chroma_w) : frame->width;
+    int chromaFrameHeight = formatDesc ? AV_CEIL_RSHIFT(frame->height, formatDesc->log2_chroma_h) : frame->height;
+    int chromaTexWidth = formatDesc ? AV_CEIL_RSHIFT(framesContext->width, formatDesc->log2_chroma_w) : framesContext->width;
+    int chromaTexHeight = formatDesc ? AV_CEIL_RSHIFT(framesContext->height, formatDesc->log2_chroma_h) : framesContext->height;
+
+    constBuf.chromaTexMax[0] = chromaFrameWidth < chromaTexWidth ?
+                                   ((float)chromaFrameWidth - 0.5f) / chromaTexWidth : 1.0f;
+    constBuf.chromaTexMax[1] = chromaFrameHeight < chromaTexHeight ?
+                                   ((float)chromaFrameHeight - 0.5f) / chromaTexHeight : 1.0f;
 
     D3D11_SUBRESOURCE_DATA constData = {};
     constData.pSysMem = &constBuf;
 
-    ComPtr<ID3D11Buffer> constantBuffer;
-    HRESULT hr = m_RenderDevice->CreateBuffer(&constDesc, &constData, &constantBuffer);
+    HRESULT hr = m_RenderDevice->CreateBuffer(&constDesc, &constData, &m_VideoConstantBuffer);
     if (SUCCEEDED(hr)) {
-        m_RenderDeviceContext->PSSetConstantBuffers(0, 1, constantBuffer.GetAddressOf());
+        m_RenderDeviceContext->PSSetConstantBuffers(0, 1, m_VideoConstantBuffer.GetAddressOf());
     }
     else {
         SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
@@ -1028,10 +1186,19 @@ void D3D11VARenderer::renderVideo(AVFrame* frame)
         }
     }
     else {
+        UINT textureIndex = (UINT)(uintptr_t)frame->data[1];
+        SDL_assert(textureIndex < m_DecodeTextureArraySize);
+        if (textureIndex >= m_DecodeTextureArraySize || m_VideoTextureResourceViews.empty()) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "Unexpected texture index: %u",
+                         textureIndex);
+            return;
+        }
+
         // Copy this frame into our video texture
         m_RenderDeviceContext->CopySubresourceRegion1(m_VideoTexture.Get(), 0, 0, 0, 0,
                                                       m_RenderSharedTextureArray.Get(),
-                                                      (int)(intptr_t)frame->data[1],
+                                                      textureIndex,
                                                       nullptr, D3D11_COPY_DISCARD);
 
         // SRV 0 is always mapped to the video texture
@@ -1161,17 +1328,27 @@ void D3D11VARenderer::notifyOverlayUpdated(Overlay::OverlayType type)
 
 bool D3D11VARenderer::createOverlayVertexBuffer(Overlay::OverlayType type, int width, int height, ComPtr<ID3D11Buffer>& newVertexBuffer)
 {
+    if (m_DisplayWidth <= 0 || m_DisplayHeight <= 0) {
+        newVertexBuffer.Reset();
+        return false;
+    }
+
     SDL_FRect renderRect = {};
 
     if (type == Overlay::OverlayStatusUpdate) {
         // Bottom Left
         renderRect.x = 0;
-        renderRect.y = 0;
+        renderRect.y = SDL_min(0, m_DisplayHeight - height);
     }
     else if (type == Overlay::OverlayDebug) {
         // Top left
         renderRect.x = 0;
         renderRect.y = m_DisplayHeight - height;
+    }
+    else {
+        SDL_assert(false);
+        newVertexBuffer.Reset();
+        return false;
     }
 
     renderRect.w = width;
@@ -1239,13 +1416,27 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
     }
 
     if (stateInfo->stateChangeFlags & WINDOW_STATE_CHANGE_SIZE) {
+        if (stateInfo->width <= 0 || stateInfo->height <= 0) {
+            return false;
+        }
+
         // Resize our swapchain and reconstruct size-dependent resources
 
-        DXGI_SWAP_CHAIN_DESC1 swapchainDesc;
-        m_SwapChain->GetDesc1(&swapchainDesc);
+        DXGI_SWAP_CHAIN_DESC1 swapchainDesc = {};
+        HRESULT hr = m_SwapChain->GetDesc1(&swapchainDesc);
+        if (FAILED(hr)) {
+            SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                         "IDXGISwapChain1::GetDesc1() failed: %x",
+                         hr);
+            return false;
+        }
 
-        // Lock the context to avoid concurrent rendering
-        lockContext(this);
+        // Lock the context to avoid concurrent decoding use. This is
+        // already synchronized with rendering by the render lock, so
+        // we only need to do this when not using separate devices.
+        if (m_DecodeDevice == m_RenderDevice) {
+            lockContext(this);
+        }
 
         m_DisplayWidth = stateInfo->width;
         m_DisplayHeight = stateInfo->height;
@@ -1267,25 +1458,32 @@ bool D3D11VARenderer::notifyWindowChanged(PWINDOW_STATE_CHANGE_INFO stateInfo)
         SDL_AtomicUnlock(&m_OverlayLock);
 
         // We must release all references to the back buffer
+        m_RenderDeviceContext->OMSetRenderTargets(0, nullptr, nullptr);
         m_RenderTargetView.Reset();
         m_RenderDeviceContext->Flush();
 
-        HRESULT hr = m_SwapChain->ResizeBuffers(0, stateInfo->width, stateInfo->height, DXGI_FORMAT_UNKNOWN, swapchainDesc.Flags);
+        hr = m_SwapChain->ResizeBuffers(0, stateInfo->width, stateInfo->height, DXGI_FORMAT_UNKNOWN, swapchainDesc.Flags);
         if (FAILED(hr)) {
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "IDXGISwapChain::ResizeBuffers() failed: %x",
                          hr);
-            unlockContext(this);
+            if (m_DecodeDevice == m_RenderDevice) {
+                unlockContext(this);
+            }
             return false;
         }
 
         // Reset swapchain-dependent resources (RTV, viewport, etc)
         if (!setupSwapchainDependentResources()) {
-            unlockContext(this);
+            if (m_DecodeDevice == m_RenderDevice) {
+                unlockContext(this);
+            }
             return false;
         }
 
-        unlockContext(this);
+        if (m_DecodeDevice == m_RenderDevice) {
+            unlockContext(this);
+        }
 
         // We've handled this state change
         stateInfo->stateChangeFlags &= ~WINDOW_STATE_CHANGE_SIZE;
@@ -1466,12 +1664,10 @@ int D3D11VARenderer::getRendererAttributes()
     // This renderer supports HDR
     attributes |= RENDERER_ATTRIBUTE_HDR_SUPPORT;
 
-    // This renderer requires frame pacing to synchronize with VBlank when we're in full-screen.
-    // In windowed mode, we will render as fast we can and DWM will grab whatever is latest at the
-    // time unless the user opts for pacing. We will use pacing in full-screen mode and normal DWM
-    // sequencing in full-screen desktop mode to behave similarly to the DXVA2 renderer.
-    if ((SDL_GetWindowFlags(m_DecoderParams.window) & SDL_WINDOW_FULLSCREEN_DESKTOP) == SDL_WINDOW_FULLSCREEN) {
-        attributes |= RENDERER_ATTRIBUTE_FORCE_PACING;
+    // When using a waitable swapchain, we pace frames directly via waitToRender()
+    // and Present(1, 0) rather than using Pacer's external DxVsyncSource.
+    if (m_FrameWaitableObject != nullptr) {
+        attributes |= RENDERER_ATTRIBUTE_SELF_PACING;
     }
 
     return attributes;
@@ -1739,6 +1935,20 @@ bool D3D11VARenderer::setupSwapchainDependentResources()
 bool D3D11VARenderer::setupFrameRenderingResources(AVHWFramesContext* framesContext)
 {
     auto d3d11vaFramesContext = (AVD3D11VAFramesContext*)framesContext->hwctx;
+    D3D11_TEXTURE2D_DESC textureDesc;
+    bool success = false;
+
+    // Acquire the render lock to synchronize with renderFrame() if get_format()
+    // is called mid-stream to recreate the decoder texture pool.
+    acquireRenderLock();
+
+    m_DecodeTextureArray.Reset();
+    m_DecodeTextureArraySize = 0;
+    m_RenderSharedTextureArray.Reset();
+    m_VideoTexture.Reset();
+    m_VideoTextureResourceViews.clear();
+    m_VideoVertexBuffer.Reset();
+    m_VideoConstantBuffer.Reset();
 
     // Open the decoder texture array on the renderer device if we're using separate devices
     if (m_DecodeDevice != m_RenderDevice) {
@@ -1749,7 +1959,7 @@ bool D3D11VARenderer::setupFrameRenderingResources(AVHWFramesContext* framesCont
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "ID3D11Texture2D::QueryInterface(IDXGIResource1) failed: %x",
                          hr);
-            return false;
+            goto Exit;
         }
 
         HANDLE sharedHandle;
@@ -1758,7 +1968,7 @@ bool D3D11VARenderer::setupFrameRenderingResources(AVHWFramesContext* framesCont
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "IDXGIResource1::CreateSharedHandle() failed: %x",
                          hr);
-            return false;
+            goto Exit;
         }
 
         hr = m_RenderDevice->OpenSharedResource1(sharedHandle, IID_PPV_ARGS(&m_RenderSharedTextureArray));
@@ -1767,33 +1977,45 @@ bool D3D11VARenderer::setupFrameRenderingResources(AVHWFramesContext* framesCont
             SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
                          "ID3D11Device1::OpenSharedResource1() failed: %x",
                          hr);
-            return false;
+            goto Exit;
         }
     }
     else {
-        d3d11vaFramesContext->texture_infos->texture->AddRef();
-        m_RenderSharedTextureArray.Attach(d3d11vaFramesContext->texture_infos->texture);
+        m_RenderSharedTextureArray = d3d11vaFramesContext->texture_infos->texture;
     }
 
     // Query the format of the underlying texture array
-    D3D11_TEXTURE2D_DESC textureDesc;
     m_RenderSharedTextureArray->GetDesc(&textureDesc);
     m_TextureFormat = textureDesc.Format;
 
     if (m_BindDecoderOutputTextures) {
         // Create SRVs for all textures in the decoder pool
         if (!setupTexturePoolViews(framesContext)) {
-            return false;
+            goto Exit;
         }
     }
     else {
         // Create our internal texture to copy and render
         if (!setupVideoTexture(framesContext)) {
-            return false;
+            goto Exit;
         }
     }
 
-    return true;
+    m_DecodeTextureArray = d3d11vaFramesContext->texture_infos->texture;
+    m_DecodeTextureArraySize = textureDesc.ArraySize;
+    success = true;
+
+Exit:
+    if (!success) {
+        m_DecodeTextureArray.Reset();
+        m_DecodeTextureArraySize = 0;
+        m_RenderSharedTextureArray.Reset();
+        m_VideoTexture.Reset();
+        m_VideoTextureResourceViews.clear();
+    }
+
+    releaseRenderLock();
+    return success;
 }
 
 std::vector<DXGI_FORMAT> D3D11VARenderer::getVideoTextureSRVFormats()

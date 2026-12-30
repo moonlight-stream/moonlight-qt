@@ -1,16 +1,30 @@
 #include "identitymanager.h"
 #include "utils.h"
 
-#include <QDebug>
+#include <Limelight.h>
 
+#include <QDebug>
+#include <QScopedPointer>
+#include <QSslSocket>
+
+#include <openssl/bio.h>
+#include <openssl/crypto.h>
 #include <openssl/pem.h>
-#include <openssl/rsa.h>
-#include <openssl/x509.h>
 #include <openssl/rand.h>
 
 #define SER_UNIQUEID "uniqueid"
 #define SER_CERT "certificate"
 #define SER_KEY "key"
+
+namespace {
+struct ClientKeyPairDeleter
+{
+    static inline void cleanup(PCLIENT_KEYPAIR keyPair)
+    {
+        LiFreeClientKeyPair(keyPair);
+    }
+};
+}
 
 IdentityManager* IdentityManager::s_Im = nullptr;
 
@@ -28,69 +42,39 @@ IdentityManager::get()
 
 void IdentityManager::createCredentials(QSettings& settings)
 {
-    X509* cert = X509_new();
-    THROW_BAD_ALLOC_IF_NULL(cert);
+    QByteArray keyAlgo = qgetenv("CLIENT_KEY_ALGORITHM").trimmed();
+    QByteArray keyParam = qgetenv("CLIENT_KEY_PARAMETER").trimmed();
+    QScopedPointer<CLIENT_KEYPAIR, ClientKeyPairDeleter> keyPair;
 
-#if OPENSSL_VERSION_NUMBER >= 0x30000000L
-    EVP_PKEY* pk = EVP_RSA_gen(2048);
-    THROW_BAD_ALLOC_IF_NULL(pk);
-#else
-    EVP_PKEY_CTX* ctx = EVP_PKEY_CTX_new_id(EVP_PKEY_RSA, NULL);
-    THROW_BAD_ALLOC_IF_NULL(ctx);
+    if (!keyAlgo.isEmpty()) {
+        CLIENT_KEYPAIR_CONFIG config = {};
+        config.algorithm = keyAlgo.constData();
+        config.parameter = keyParam.isEmpty() ? nullptr : keyParam.constData();
 
-    EVP_PKEY_keygen_init(ctx);
-    EVP_PKEY_CTX_set_rsa_keygen_bits(ctx, 2048);
+        keyPair.reset(LiGenerateClientKeyPair(&config));
+        if (!keyPair) {
+            qWarning() << "Failed to generate custom client key for algorithm" << keyAlgo
+                       << "with parameter" << keyParam << "- falling back to default";
+        }
+    }
+    else if (!keyParam.isEmpty()) {
+        qWarning() << "Ignoring CLIENT_KEY_PARAMETER without CLIENT_KEY_ALGORITHM:" << keyParam;
+    }
 
-    // pk must be initialized on input
-    EVP_PKEY* pk = NULL;
-    EVP_PKEY_keygen(ctx, &pk);
+    if (!keyPair) {
+        keyPair.reset(LiGenerateClientKeyPair(nullptr));
+        if (!keyPair) {
+            qFatal("Failed to generate client keypair");
+        }
+    }
 
-    EVP_PKEY_CTX_free(ctx);
-    THROW_BAD_ALLOC_IF_NULL(pk);
-#endif
+    m_CachedPrivateKey = QByteArray(keyPair->clientKeyPem);
+    m_CachedSslKey = QSslKey();
 
-    X509_set_version(cert, 2);
-    ASN1_INTEGER_set(X509_get_serialNumber(cert), 0);
-#if OPENSSL_VERSION_NUMBER < 0x10100000L
-    X509_gmtime_adj(X509_get_notBefore(cert), 0);
-    X509_gmtime_adj(X509_get_notAfter(cert), 60 * 60 * 24 * 365 * 20); // 20 yrs
-#else
-    X509_gmtime_adj(X509_getm_notBefore(cert), 0);
-    X509_gmtime_adj(X509_getm_notAfter(cert), 60 * 60 * 24 * 365 * 20); // 20 yrs
-#endif
+    m_CachedPemCert = QByteArray(keyPair->clientCertPem);
+    m_CachedSslCert = QSslCertificate();
 
-    X509_set_pubkey(cert, pk);
-
-    X509_NAME* name = X509_NAME_new();
-    THROW_BAD_ALLOC_IF_NULL(name);
-    X509_NAME_add_entry_by_txt(name, "CN", MBSTRING_ASC,
-                               reinterpret_cast<unsigned char *>(const_cast<char*>("NVIDIA GameStream Client")),
-                               -1, -1, 0);
-    X509_set_subject_name(cert, name);
-    X509_set_issuer_name(cert, name);
-    X509_NAME_free(name);
-
-    X509_sign(cert, pk, EVP_sha256());
-
-    BIO* biokey = BIO_new(BIO_s_mem());
-    THROW_BAD_ALLOC_IF_NULL(biokey);
-    PEM_write_bio_PrivateKey(biokey, pk, NULL, NULL, 0, NULL, NULL);
-
-    BIO* biocert = BIO_new(BIO_s_mem());
-    THROW_BAD_ALLOC_IF_NULL(biocert);
-    PEM_write_bio_X509(biocert, cert);
-
-    BUF_MEM* mem;
-    BIO_get_mem_ptr(biokey, &mem);
-    m_CachedPrivateKey = QByteArray(mem->data, (int)mem->length);
-
-    BIO_get_mem_ptr(biocert, &mem);
-    m_CachedPemCert = QByteArray(mem->data, (int)mem->length);
-
-    X509_free(cert);
-    EVP_PKEY_free(pk);
-    BIO_free(biokey);
-    BIO_free(biocert);
+    keyPair.reset();
 
     // Check that the new keypair is valid before persisting it
     if (getSslCertificate().isNull()) {
@@ -164,32 +148,33 @@ QSslKey
 IdentityManager::getSslKey()
 {
     if (m_CachedSslKey.isNull()) {
-        // This seemingly useless const_cast is required for old OpenSSL headers
-        // where BIO_new_mem_buf's parameter is not declared const like those on
-        // the Steam Link hardware.
-        BIO* bio = BIO_new_mem_buf(const_cast<char*>(m_CachedPrivateKey.constData()), -1);
-        THROW_BAD_ALLOC_IF_NULL(bio);
+        QSslCertificate cert = getSslCertificate();
+        if (cert.isNull() || m_CachedPrivateKey.isEmpty()) {
+            return m_CachedSslKey;
+        }
 
-        EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
-        BIO_free(bio);
+        // We can pass the private key directly to QSslKey if it's not opaque.
+        //
+        // If it's opaque (an algorithm unknown to Qt), we read it using OpenSSL
+        // and pass the resulting EVP_PKEY directly to the QSslKey constructor,
+        // which also takes ownership of it.
+        QSsl::KeyAlgorithm keyAlg = cert.publicKey().algorithm();
+        if (keyAlg != QSsl::Opaque) {
+            m_CachedSslKey = QSslKey(m_CachedPrivateKey, keyAlg);
+        }
+        else if (static_cast<unsigned long>(QSslSocket::sslLibraryVersionNumber()) == OpenSSL_version_num()) {
+            BIO* bio = BIO_new_mem_buf(m_CachedPrivateKey.constData(), static_cast<int>(m_CachedPrivateKey.size()));
+            THROW_BAD_ALLOC_IF_NULL(bio);
 
-        bio = BIO_new(BIO_s_mem());
-        THROW_BAD_ALLOC_IF_NULL(bio);
-
-        // We must write out our PEM in the old PKCS1 format for SecureTransport
-        // on macOS/iOS to be able to read it.
-#ifdef Q_OS_DARWIN
-        PEM_write_bio_PrivateKey_traditional(bio, pk, nullptr, nullptr, 0, nullptr, 0);
-#else
-        PEM_write_bio_PrivateKey(bio, pk, nullptr, nullptr, 0, nullptr, 0);
-#endif
-
-        BUF_MEM* mem;
-        BIO_get_mem_ptr(bio, &mem);
-        m_CachedSslKey = QSslKey(QByteArray(mem->data, (int)mem->length), QSsl::Rsa);
-
-        BIO_free(bio);
-        EVP_PKEY_free(pk);
+            EVP_PKEY* pk = PEM_read_bio_PrivateKey(bio, nullptr, nullptr, nullptr);
+            BIO_free(bio);
+            if (pk != nullptr) {
+                m_CachedSslKey = QSslKey(reinterpret_cast<Qt::HANDLE>(pk), QSsl::PrivateKey);
+            }
+        }
+        else {
+            qWarning() << "Key cannot be imported due to mismatch with Qt OpenSSL version!";
+        }
     }
     return m_CachedSslKey;
 }

@@ -1,10 +1,11 @@
 #pragma once
 
+#include "backend/nvcomputer.h"
+
 #include <QObject>
 #include <QVariant>
 
 class ComputerManager;
-class NvComputer;
 
 namespace CliQuitStream
 {
@@ -29,7 +30,7 @@ signals:
     void failed(QString text);
 
 private slots:
-    void onComputerFound(NvComputer *computer);
+    void onComputerFound(QSharedPointer<NvComputer> computer);
     void onComputerSeekTimeout();
     void onQuitAppCompleted(QVariant error);
 

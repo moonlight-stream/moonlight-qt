@@ -16,16 +16,16 @@ public:
     virtual bool initialize(PDECODER_PARAMETERS params) override;
     virtual bool prepareDecoderContext(AVCodecContext* context, AVDictionary** options) override;
     virtual void notifyOverlayUpdated(Overlay::OverlayType type) override;
-    virtual void waitToRender() override;
+    virtual bool waitToRender() override;
     virtual void renderFrame(AVFrame* frame) override;
     virtual int getDecoderColorspace() override;
+    virtual int getDecoderColorRange() override;
     virtual int getDecoderCapabilities() override;
 
 private:
     void renderOverlay(VdpOutputSurface destination, Overlay::OverlayType type);
 
     int m_DecoderSelectionPass;
-    uint32_t m_VideoWidth, m_VideoHeight;
     uint32_t m_DisplayWidth, m_DisplayHeight;
     AVBufferRef* m_HwContext;
     VdpPresentationQueueTarget m_PresentationQueueTarget;
