@@ -10,7 +10,7 @@ unix:!macx {
 
 include(../globaldefs.pri)
 
-# Precompile QML files to avoid writing qmlcache on portable versions.
+# Precompile QML files to speed up startup without a disk cache.
 # Since this binds the app against the Qt runtime version, we will only
 # do this for Windows and Mac (when disable-prebuilts is not defined),
 # since they always ship with the matching build of the Qt runtime.

@@ -489,10 +489,16 @@ int main(int argc, char *argv[])
         Path::initialize(false);
     }
 
-    // Override the default QML cache directory with the one we chose
-    if (qEnvironmentVariableIsEmpty("QML_DISK_CACHE_PATH")) {
-        qputenv("QML_DISK_CACHE_PATH", Path::getQmlCacheDir().toUtf8());
-    }
+#ifndef STEAM_LINK
+    // Disable the QML disk cache to avoid issues with stale qmlc files across upgrades
+    //
+    // NB: We leave it enabled on Steam Link since it's extremely CPU-constrained
+#if QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    qputenv("QML_DISK_CACHE", "aot");
+#else
+    qputenv("QML_DISABLE_DISK_CACHE", "1");
+#endif
+#endif
 
 #ifdef Q_OS_WIN32
     // Grab the original std handles before we potentially redirect them later
