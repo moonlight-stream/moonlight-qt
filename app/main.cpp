@@ -465,6 +465,16 @@ void configureSignalHandlers()
 
 int main(int argc, char *argv[])
 {
+#ifdef Q_OS_WIN32
+#ifndef QT_DEBUG
+    // Remove CWD and PATH from the library search path on release builds
+    SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+#else
+    // Only remove CWD on debug builds, since Qt Creator depends on PATH
+    SetDllDirectoryW(L"");
+#endif
+#endif
+
     SDL_SetMainReady();
 
     // Set the app version for the QCommandLineParser's showVersion() command
