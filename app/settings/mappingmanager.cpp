@@ -74,7 +74,7 @@ void MappingManager::save()
 
 void MappingManager::applyMappings()
 {
-    QByteArray mappingData = Path::readDataFile("gamecontrollerdb.txt");
+    QByteArray mappingData = Path::readCacheFile("gamecontrollerdb.txt");
     if (!mappingData.isEmpty()) {
         int newMappings = SDL_GameControllerAddMappingsFromRW(
                     SDL_RWFromConstMem(mappingData.constData(), mappingData.size()), 1);
