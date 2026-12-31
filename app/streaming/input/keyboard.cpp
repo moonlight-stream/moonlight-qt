@@ -458,6 +458,39 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
                 keyCode = 0xAC;
                 modifiers |= MODIFIER_EXTENDED;
                 break;
+#if !defined(Q_OS_WIN32) && !defined(Q_OS_DARWIN)
+            // Windows and macOS don't allow us to suppress the local action of
+            // media keys, so we don't forward them on those platforms.
+            case SDL_SCANCODE_MUTE:
+            case SDL_SCANCODE_AUDIOMUTE:
+                keyCode = 0xAD;
+                modifiers |= MODIFIER_EXTENDED;
+                break;
+            case SDL_SCANCODE_VOLUMEDOWN:
+                keyCode = 0xAE;
+                modifiers |= MODIFIER_EXTENDED;
+                break;
+            case SDL_SCANCODE_VOLUMEUP:
+                keyCode = 0xAF;
+                modifiers |= MODIFIER_EXTENDED;
+                break;
+            case SDL_SCANCODE_AUDIONEXT:
+                keyCode = 0xB0;
+                modifiers |= MODIFIER_EXTENDED;
+                break;
+            case SDL_SCANCODE_AUDIOPREV:
+                keyCode = 0xB1;
+                modifiers |= MODIFIER_EXTENDED;
+                break;
+            case SDL_SCANCODE_AUDIOSTOP:
+                keyCode = 0xB2;
+                modifiers |= MODIFIER_EXTENDED;
+                break;
+            case SDL_SCANCODE_AUDIOPLAY:
+                keyCode = 0xB3;
+                modifiers |= MODIFIER_EXTENDED;
+                break;
+#endif
             case SDL_SCANCODE_SEMICOLON:
                 keyCode = 0xBA;
                 break;
@@ -515,6 +548,12 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
                              event->keysym.scancode);
                 return;
         }
+    }
+
+    // Only forward media keys while system key capture is active. Otherwise, the
+    // client OS may act on them too.
+    if (keyCode >= 0xAD && keyCode <= 0xB3 && !isSystemKeyCaptureActive()) {
+        return;
     }
 
     keyCode |= 0x8000;
