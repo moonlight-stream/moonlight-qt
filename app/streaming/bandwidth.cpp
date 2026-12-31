@@ -40,7 +40,9 @@ double BandwidthTracker::GetAverageMbps() {
         }
     }
 
-    double elapsed = duration<double>(now - oldestBucket).count();
+    // The in-progress bucket isn't counted, so don't count the time it covers either
+    auto currentBucketStart = steady_clock::time_point(milliseconds(ms.count() - (ms.count() % bucketIntervalMs)));
+    double elapsed = duration<double>(currentBucketStart - oldestBucket).count();
     if (elapsed <= 0.0) {
         return 0.0;
     }
