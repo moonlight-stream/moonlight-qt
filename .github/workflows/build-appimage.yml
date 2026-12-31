@@ -58,7 +58,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: libsdl-org/SDL
-          ref: e02f6860c2290c527e01edbcd0647add4863ab33
+          ref: 46dc9eae28616e735615618964cedd261129f00c
           path: deps/SDL
 
       - name: Build SDL3
@@ -73,7 +73,7 @@ jobs:
         uses: actions/checkout@v7
         with:
           repository: libsdl-org/sdl2-compat
-          ref: 70eb2f9ca687eefa25400b2d1cca5c7a835da98f
+          ref: 1cf270c1e5d154cf95d5b00563edd0cba0a56242
           path: deps/sdl2-compat
 
       - name: Build sdl2-compat
