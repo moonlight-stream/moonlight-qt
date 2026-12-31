@@ -113,6 +113,12 @@ public:
         CS_OFFLINE
     };
 
+    enum WakeMethod
+    {
+        WM_WOL,   // Standard Wake-on-LAN (default)
+        WM_HTTP   // HTTP GET request to configured URL
+    };
+
     // Ephemeral traits
     ComputerState state = CS_UNKNOWN;
     PairState pairState = PS_UNKNOWN;
@@ -141,12 +147,16 @@ public:
     QSslCertificate serverCert;
     QVector<NvApp> appList;
     bool isNvidiaServerSoftware = false;
+    WakeMethod wakeMethod = WM_WOL;
+    QString httpWakeUrl;
     // Remember to update isEqualSerialized() when adding fields here!
 
     // Synchronization
     mutable CopySafeReadWriteLock lock;
 
 private:
+    bool performHttpWake(const QString& url, const QString& computerName) const;
+
     QAtomicInt m_Deleted;
     uint16_t externalPort = 0;
 };

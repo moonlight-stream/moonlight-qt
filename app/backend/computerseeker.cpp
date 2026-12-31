@@ -2,6 +2,8 @@
 #include "computermanager.h"
 #include <QHostAddress>
 #include <QTimer>
+#include <QRunnable>
+#include <QThreadPool>
 #include <QUrl>
 
 ComputerSeeker::ComputerSeeker(ComputerManager *manager, QString computerName, QObject *parent)
@@ -27,9 +29,12 @@ ComputerSeeker::ComputerSeeker(ComputerManager *manager, QString computerName, Q
     }
 
     // If we know this computer, send a WOL packet to wake it up in case it is asleep.
+    // Run on thread pool since HTTP wake may block for up to 10 seconds.
     QSharedPointer<NvComputer> matchingComputer = findMatchingComputer();
     if (matchingComputer) {
-        matchingComputer->wake();
+        QThreadPool::globalInstance()->start(QRunnable::create([matchingComputer]() {
+            matchingComputer->wake();
+        }));
     }
 
     m_TimeoutTimer->setSingleShot(true);
