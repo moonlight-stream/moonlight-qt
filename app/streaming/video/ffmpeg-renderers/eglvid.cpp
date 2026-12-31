@@ -831,7 +831,12 @@ void EGLRenderer::renderFrame(AVFrame* frame)
         std::array<float, 3> yuvOffsets;
         std::array<float, 2> chromaOffset;
 
-        getFramePremultipliedCscConstants(frame, colorMatrix, yuvOffsets);
+        // P010 stores 10-bit values in the upper 10 bits of 16-bit words (shifted left by 6),
+        // so R16/GR1616 EGLImage sampling yields (code << 6) / 65535 instead of code / 1023.
+        double bitnessScaleFactor = (m_EGLImagePixelFormat == AV_PIX_FMT_P010) ?
+                                        (65535.0 / (double)(1023 << 6)) : 1.0;
+
+        getFramePremultipliedCscConstants(frame, colorMatrix, yuvOffsets, bitnessScaleFactor);
         getFrameChromaCositingOffsets(frame, chromaOffset);
         chromaOffset[0] /= frame->width;
         chromaOffset[1] /= frame->height;

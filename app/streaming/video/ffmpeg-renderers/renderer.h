@@ -402,7 +402,10 @@ public:
         return formatDesc->comp[0].depth;
     }
 
-    void getFramePremultipliedCscConstants(const AVFrame* frame, std::array<float, 9> &cscMatrix, std::array<float, 3> &offsets) {
+    void getFramePremultipliedCscConstants(const AVFrame* frame,
+                                           std::array<float, 9> &cscMatrix,
+                                           std::array<float, 3> &offsets,
+                                           double bitnessScaleFactor = 1.0) {
         static const std::array<float, 9> k_CscMatrix_Bt601 = {
             1.0f, 1.0f, 1.0f,
             0.0f, -0.3441f, 1.7720f,
@@ -419,20 +422,22 @@ public:
             1.4746f, -0.5714f, 0.0f,
         };
 
+        SDL_assert(bitnessScaleFactor > 0.0);
+
         bool fullRange = isFrameFullRange(frame);
         int bitsPerChannel = getFrameBitsPerChannel(frame);
         int channelRange = (1 << bitsPerChannel);
         double yMin = (fullRange ? 0 : (16 << (bitsPerChannel - 8)));
         double yMax = (fullRange ? (channelRange - 1) : (235 << (bitsPerChannel - 8)));
-        double yScale = (channelRange - 1) / (yMax - yMin);
+        double yScale = ((channelRange - 1) / (yMax - yMin)) * bitnessScaleFactor;
         double uvMin = (fullRange ? 0 : (16 << (bitsPerChannel - 8)));
         double uvMax = (fullRange ? (channelRange - 1) : (240 << (bitsPerChannel - 8)));
-        double uvScale = (channelRange - 1) / (uvMax - uvMin);
+        double uvScale = ((channelRange - 1) / (uvMax - uvMin)) * bitnessScaleFactor;
 
         // Calculate YUV offsets
-        offsets[0] = yMin / (double)(channelRange - 1);
-        offsets[1] = (channelRange / 2) / (double)(channelRange - 1);
-        offsets[2] = (channelRange / 2) / (double)(channelRange - 1);
+        offsets[0] = (yMin / (double)(channelRange - 1)) / bitnessScaleFactor;
+        offsets[1] = ((channelRange / 2) / (double)(channelRange - 1)) / bitnessScaleFactor;
+        offsets[2] = ((channelRange / 2) / (double)(channelRange - 1)) / bitnessScaleFactor;
 
         // Start with the standard full range color matrix
         switch (getFrameColorspace(frame)) {

@@ -1106,7 +1106,21 @@ void D3D11VARenderer::bindColorConversion(bool frameChanged, AVFrame* frame)
     CSC_CONST_BUF constBuf = {};
     std::array<float, 9> cscMatrix;
     std::array<float, 3> yuvOffsets;
-    getFramePremultipliedCscConstants(frame, cscMatrix, yuvOffsets);
+    double bitnessScaleFactor;
+    switch (m_TextureFormat)
+    {
+    case DXGI_FORMAT_P010:
+        // P010 stores 10-bit values in the upper 10 bits of 16-bit words (shifted left by 6),
+        // so R16_UNORM/R16G16_UNORM sampling yields (code << 6) / 65535 instead of code / 1023.
+        bitnessScaleFactor = 65535.0 / (double)(1023 << 6);
+        break;
+    default:
+        // NV12 (R8/R8G8_UNORM), AYUV (R8G8B8A8_UNORM), and Y410 (R10G10B10A2_UNORM)
+        // are already normalized directly across [0, (1 << bitsPerChannel) - 1].
+        bitnessScaleFactor = 1.0;
+        break;
+    }
+    getFramePremultipliedCscConstants(frame, cscMatrix, yuvOffsets, bitnessScaleFactor);
 
     std::copy(yuvOffsets.cbegin(), yuvOffsets.cend(), constBuf.offsets);
 
