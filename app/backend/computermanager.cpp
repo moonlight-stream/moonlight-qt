@@ -415,15 +415,10 @@ private:
     QSharedPointer<NvComputer> m_Computer;
 };
 
-ComputerManager::ComputerManager(StreamingPreferences* prefs)
-    : m_Prefs(prefs),
-      m_PollingRef(0),
-      m_MdnsBrowser(nullptr),
-      m_CompatFetcher(nullptr),
-      m_NeedsDelayedFlush(false),
-      m_NextPairingAttemptId(0)
+QMap<QString, QSharedPointer<NvComputer>> ComputerManager::loadSavedHosts()
 {
     QSettings settings;
+    QMap<QString, QSharedPointer<NvComputer>> savedHosts;
 
     // If there's a hosts backup copy, we must have failed to commit
     // a previous update before exiting. Restore the backup now.
@@ -438,9 +433,21 @@ ComputerManager::ComputerManager(StreamingPreferences* prefs)
     for (int i = 0; i < hosts; i++) {
         settings.setArrayIndex(i);
         QSharedPointer<NvComputer> computer = QSharedPointer<NvComputer>::create(settings);
-        m_KnownHosts[computer->uuid] = computer;
+        savedHosts[computer->uuid] = computer;
     }
     settings.endArray();
+    return savedHosts;
+}
+
+ComputerManager::ComputerManager(StreamingPreferences* prefs)
+    : m_Prefs(prefs),
+      m_PollingRef(0),
+      m_MdnsBrowser(nullptr),
+      m_CompatFetcher(nullptr),
+      m_NeedsDelayedFlush(false),
+      m_NextPairingAttemptId(0)
+{
+    m_KnownHosts = loadSavedHosts();
 
     // Collect already-claimed server IDs before migrating any legacy hosts offline,
     // since legacy UUIDs can sort before already-migrated entries.
