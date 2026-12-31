@@ -2050,6 +2050,22 @@ int FFmpegVideoDecoder::submitDecodeUnit(PDECODE_UNIT du)
 
     SDL_assert(m_CurrentTestMode != TestMode::TestFrameOnly);
 
+    // Drain the stream without submitting frames to FFmpeg.
+    if (Session::get()->isVideoSuspended()) {
+        m_SkippedVideoFrames = true;
+        return DR_OK;
+    }
+
+    if (m_SkippedVideoFrames) {
+        // DR_NEED_IDR clears queued frames and requests a keyframe.
+        if (du->frameType != FRAME_TYPE_IDR) {
+            return DR_NEED_IDR;
+        }
+        // Exclude the pause from network loss statistics.
+        m_LastFrameNumber = 0;
+        m_SkippedVideoFrames = false;
+    }
+
     // If this is the first frame, reject anything that's not an IDR frame
     if (m_FramesIn == 0 && du->frameType != FRAME_TYPE_IDR) {
         return DR_NEED_IDR;
