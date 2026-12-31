@@ -10,13 +10,13 @@ import shutil
 ASSETS = {
     "Darwin": (
         "mac",
-        "https://github.com/moonlight-stream/moonlight-qt-deps/releases/download/v27/macOS-universal.zip",
-        "8bf8a0dc4601ccc6efc79d227a292c53b0d22394f2ecdf3a42754cef3b91f459",
+        "https://github.com/moonlight-stream/moonlight-qt-deps/releases/download/v28/macOS-universal.zip",
+        "a21dbcaddd0a27aa8a372e8bd58cf6434ac64022ea8495066eb6a7ddc1b7cef8",
     ),
     "Linux": (
         "steamlink",
-        "https://github.com/moonlight-stream/moonlight-qt-deps/releases/download/v27/steamlink.zip",
-        "ad52c01eaa759ff391aaa93f880bc81f033f285e70ba33e8240eb8d159277813",
+        "https://github.com/moonlight-stream/moonlight-qt-deps/releases/download/v28/steamlink.zip",
+        "bb93f663f14fe87660ca6d1150e97870dbd81ab8512eeca875c5f91aa45dc650",
     ),
 }
 
