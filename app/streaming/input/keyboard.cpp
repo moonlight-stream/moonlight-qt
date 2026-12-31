@@ -368,7 +368,9 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
                 keyCode = 0x6B;
                 break;
             case SDL_SCANCODE_KP_COMMA:
-                keyCode = 0x6C;
+                // VK_ABNT_C2 maps to scan code 0x7E in the US English layout table
+                // (unlike VK_SEPARATOR 0x6C, which has no scan code mapping).
+                keyCode = 0xC2;
                 break;
             case SDL_SCANCODE_KP_MINUS:
                 keyCode = 0x6D;
@@ -493,8 +495,11 @@ void SdlInputHandler::handleKeyEvent(SDL_KeyboardEvent* event)
                 keyCode = 0xDE;
                 break;
             case SDL_SCANCODE_INTERNATIONAL1:
-                shouldNotConvertToScanCodeOnServer = true;
-                Q_FALLTHROUGH();
+                // VK_ABNT_C1 maps to scan code 0x73 in the US English layout table, which
+                // Windows maps to '/'/'?' on ABNT2 (kbdbr) and '\'/'_' on JIS (kbd106),
+                // and Linux maps to KEY_RO for both layouts.
+                keyCode = 0xC1;
+                break;
             case SDL_SCANCODE_NONUSBACKSLASH:
                 keyCode = 0xE2;
                 break;
