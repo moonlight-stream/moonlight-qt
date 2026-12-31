@@ -2,8 +2,8 @@ $ErrorActionPreference = 'Stop'
 
 $TargetDir = Join-Path $PSScriptRoot "libs\windows"
 $Assets = [ordered]@{
-    "https://github.com/moonlight-stream/moonlight-qt-deps/releases/download/v27/Windows-x64.zip"   = "7ddf7857275f602fe342854a5ef458d0bddbca7a6dc409d266475149dff2ef59"
-    "https://github.com/moonlight-stream/moonlight-qt-deps/releases/download/v27/Windows-ARM64.zip" = "336ac0bbfd1df94b16bb3f69cac6bdcf0e40439f1c5d8717cef0dc2fab074416"
+    "https://github.com/moonlight-stream/moonlight-qt-deps/releases/download/v28/Windows-x64.zip"   = "25ea03d59beb704379bbf9f28d630e985772bd33b82504b3cc699b45998fadc1"
+    "https://github.com/moonlight-stream/moonlight-qt-deps/releases/download/v28/Windows-ARM64.zip" = "6b8cc50d110f13b3e2dd4d106cb8f89e3ffe25f5ce806648917907ec3fecfe89"
 }
 
 if (Test-Path $TargetDir) {
