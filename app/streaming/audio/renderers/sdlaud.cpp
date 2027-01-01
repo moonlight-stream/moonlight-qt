@@ -4,7 +4,9 @@
 
 SdlAudioRenderer::SdlAudioRenderer()
     : m_AudioDevice(0),
-      m_AudioBuffer(nullptr)
+      m_AudioBuffer(nullptr),
+      m_DroppedFrames(0),
+      m_LastDropLogTime(0)
 {
     SDL_assert(!SDL_WasInit(SDL_INIT_AUDIO));
 
@@ -100,28 +102,37 @@ bool SdlAudioRenderer::submitAudio(int bytesWritten)
         return true;
     }
 
-    // Don't queue if there's already more than 30 ms of audio data waiting
-    // in Moonlight's audio queue.
-    if (LiGetPendingAudioDuration() > 30) {
-        return true;
+    // Our device may enter a permanent error status upon removal, so we need
+    // to recreate the audio device to pick up the new default audio device.
+    if (SDL_GetAudioDeviceStatus(m_AudioDevice) == SDL_AUDIO_STOPPED) {
+        return false;
     }
 
-    // Provide backpressure on the queue to ensure too many frames don't build up
-    // in SDL's audio queue, but don't wait forever to avoid a deadlock if the
-    // audio device fails.
-    for (int i = 0; i < 100; i++) {
-        // Our device may enter a permanent error status upon removal, so we need
-        // to recreate the audio device to pick up the new default audio device.
-        if (SDL_GetAudioDeviceStatus(m_AudioDevice) == SDL_AUDIO_STOPPED) {
-            return false;
+    // Constrain latency by dropping this frame if there's more than 80 ms of
+    // audio data waiting in Moonlight's audio queue and SDL's queue combined.
+    //
+    // These queues must be bounded together rather than individually. Audio
+    // packets that arrive in a burst (common on Wi-Fi) sit in Moonlight's queue
+    // only until we move them to SDL's queue, which has been draining while the
+    // burst was in transit. Dropping based on Moonlight's queue alone or waiting
+    // here for SDL's queue to drain discards audio that fits within our latency
+    // bound, which leaves SDL's queue short and causes an underrun before the
+    // next burst arrives.
+    Uint32 queuedDurationMs = SDL_GetQueuedAudioSize(m_AudioDevice) / m_FrameSize * m_FrameDurationMs;
+    if (queuedDurationMs + LiGetPendingAudioDuration() > 80) {
+        m_DroppedFrames++;
+
+        // Don't spam the log if we're dropping continuously
+        Uint32 now = SDL_GetTicks();
+        if (SDL_TICKS_PASSED(now, m_LastDropLogTime + 1000)) {
+            SDL_LogWarn(SDL_LOG_CATEGORY_APPLICATION,
+                        "Dropped %u audio frames to constrain latency",
+                        m_DroppedFrames);
+            m_DroppedFrames = 0;
+            m_LastDropLogTime = now;
         }
 
-        // Only queue more samples where there is 50 ms or less in SDL's queue
-        if (SDL_GetQueuedAudioSize(m_AudioDevice) / m_FrameSize * m_FrameDurationMs <= 50) {
-            break;
-        }
-
-        SDL_Delay(1);
+        return true;
     }
 
     if (SDL_QueueAudio(m_AudioDevice, m_AudioBuffer, bytesWritten) < 0) {
