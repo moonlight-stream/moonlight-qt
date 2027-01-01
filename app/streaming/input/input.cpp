@@ -30,6 +30,9 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
       m_AbsoluteTouchMode(prefs.absoluteTouchMode),
       m_DisabledTouchFeedback(false)
 {
+#ifdef HAVE_MAC_GESTURES
+    m_EnableMacGestures = prefs.macGestures;
+#endif
     // System keys are always captured when running without a DE
     if (!WMUtils::isRunningDesktopEnvironment()) {
         m_CaptureSystemKeysMode = StreamingPreferences::CSK_ALWAYS;
@@ -221,6 +224,9 @@ SdlInputHandler::SdlInputHandler(StreamingPreferences& prefs, int streamWidth, i
 
 SdlInputHandler::~SdlInputHandler()
 {
+#ifdef HAVE_MAC_GESTURES
+    releaseMacGestures(m_MacGestureTap);
+#endif
     for (int i = 0; i < MAX_GAMEPADS; i++) {
         if (m_GamepadState[i].mouseEmulationTimer != 0) {
             Session::get()->notifyMouseEmulationMode(false);
@@ -294,6 +300,9 @@ void SdlInputHandler::setWindow(SDL_Window *window)
 
 void SdlInputHandler::notifyFocusLost()
 {
+#ifdef HAVE_MAC_GESTURES
+    releaseMacGestures(m_MacGestureTap);
+#endif
     // Release mouse cursor when another window is activated (e.g. by using ALT+TAB).
     // This lets user to interact with our window's title bar and with the buttons in it.
     // Doing this while the window is full-screen breaks the transition out of FS
@@ -313,7 +322,25 @@ void SdlInputHandler::notifyFocusLost()
 
 void SdlInputHandler::notifyFocusGained()
 {
+#ifdef HAVE_MAC_GESTURES
+    updateMacGestures();
+#endif
 }
+
+#ifdef HAVE_MAC_GESTURES
+void SdlInputHandler::updateMacGestures()
+{
+    if (m_EnableMacGestures && m_Window && isCaptureActive() &&
+            SDL_GetKeyboardFocus() == m_Window && LiSupportsMacGestureEvents()) {
+        if (!m_MacGestureTap) {
+            m_MacGestureTap = captureMacGestures(m_Window, &m_MacGestureSender);
+        }
+    }
+    else {
+        releaseMacGestures(m_MacGestureTap);
+    }
+}
+#endif
 
 bool SdlInputHandler::isCaptureActive()
 {
@@ -433,6 +460,10 @@ void SdlInputHandler::setCaptureActive(bool active)
 
     // Update mouse pointer region constraints
     updatePointerRegionLock();
+
+#ifdef HAVE_MAC_GESTURES
+    updateMacGestures();
+#endif
 
     // Now update the keyboard grab
     updateKeyboardGrabState();

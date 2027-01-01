@@ -408,12 +408,18 @@ win32:!winrt {
 macx {
     message(VideoToolbox renderer selected)
 
+    LIBS += -framework ApplicationServices
+
     SOURCES += \
+        streaming/input/macgesture_tap.mm \
         streaming/video/ffmpeg-renderers/vt_base.mm \
         streaming/video/ffmpeg-renderers/vt_avsamplelayer.mm \
         streaming/video/ffmpeg-renderers/vt_metal.mm
 
     HEADERS += \
+        streaming/input/macgesture_filter.h \
+        streaming/input/macgesture_send.h \
+        streaming/input/macgesture_tap.h \
         streaming/video/ffmpeg-renderers/vt.h
 }
 embedded {

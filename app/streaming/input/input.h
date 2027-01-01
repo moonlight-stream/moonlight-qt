@@ -4,6 +4,10 @@
 #include "backend/computermanager.h"
 
 #include "SDL_compat.h"
+#include "macgesture_tap.h"
+#ifdef HAVE_MAC_GESTURES
+#include "macgesture_send.h"
+#endif
 
 #include <QSet>
 #include <QStringList>
@@ -283,6 +287,13 @@ private:
     static
     Uint32 touchTimerCallback(Uint32 interval, void* param);
 
+#ifdef HAVE_MAC_GESTURES
+    void updateMacGestures();
+    bool m_EnableMacGestures;
+    // Local tails and pending cancels outlive a focus change, but not the stream.
+    MacGestureSend m_MacGestureSender;
+    MacGestureTap* m_MacGestureTap = nullptr;
+#endif
     SDL_Window* m_Window;
     bool m_MultiController;
     bool m_GamepadMouse;
