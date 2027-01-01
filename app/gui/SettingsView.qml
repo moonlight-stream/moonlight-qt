@@ -1421,6 +1421,21 @@ Flickable {
                 }
 
                 CheckBox {
+                    id: macGesturesCheck
+                    visible: StreamingPreferences.macGesturesSupported
+                    hoverEnabled: true
+                    width: parent.width
+                    text: qsTr("Forward trackpad gestures to a compatible Mac (Experimental)")
+                    font.pointSize: 12
+                    checked: StreamingPreferences.macGestures
+                    onToggled: StreamingPreferences.macGestures = checked
+                    ToolTip.delay: 1000
+                    ToolTip.timeout: 6000
+                    ToolTip.visible: hovered
+                    ToolTip.text: qsTr("Only while the stream has focus and input is captured. Requires Accessibility permission. Unsupported gestures stay local.")
+                }
+
+                CheckBox {
                     id: absoluteTouchCheck
                     hoverEnabled: true
                     width: parent.width
