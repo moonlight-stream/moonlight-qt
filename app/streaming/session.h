@@ -14,6 +14,8 @@
 #include "audio/renderers/renderer.h"
 #include "video/overlaymanager.h"
 
+#define SDL_CODE_AUDIO_SUBSYSTEM_RESET 107
+
 class Session : public QObject
 {
     Q_OBJECT
@@ -83,6 +85,12 @@ private:
     bool initializeAudioRenderer();
 
     bool testAudio(int audioConfiguration);
+
+    void initializeAudioSubsystem();
+
+    void requestAudioSubsystemReset();
+
+    void resetAudioSubsystem();
 
     int getAudioRendererCapabilities(int audioConfiguration);
 
@@ -189,6 +197,8 @@ private:
     OPUS_MULTISTREAM_CONFIGURATION m_OriginalAudioConfig;
     int m_AudioSampleCount;
     Uint32 m_DropAudioEndTime;
+    bool m_AudioSubsystemInitialized;
+    std::atomic<bool> m_AudioSubsystemResetPending;
 
     Overlay::OverlayManager m_OverlayManager;
 

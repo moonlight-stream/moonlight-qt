@@ -6,14 +6,9 @@ SdlAudioRenderer::SdlAudioRenderer()
     : m_AudioDevice(0),
       m_AudioBuffer(nullptr)
 {
-    SDL_assert(!SDL_WasInit(SDL_INIT_AUDIO));
-
-    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
-        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
-                     "SDL_InitSubSystem(SDL_INIT_AUDIO) failed: %s",
-                     SDL_GetError());
-        SDL_assert(SDL_WasInit(SDL_INIT_AUDIO));
-    }
+    // We are created and destroyed on the audio thread, but SDL subsystems
+    // must be initialized and quit on the main thread. Session manages the
+    // lifetime of SDL_INIT_AUDIO for us.
 }
 
 bool SdlAudioRenderer::prepareForPlayback(const OPUS_MULTISTREAM_CONFIGURATION* opusConfig)
@@ -83,9 +78,6 @@ SdlAudioRenderer::~SdlAudioRenderer()
     if (m_AudioBuffer != nullptr) {
         SDL_free(m_AudioBuffer);
     }
-
-    SDL_QuitSubSystem(SDL_INIT_AUDIO);
-    SDL_assert(!SDL_WasInit(SDL_INIT_AUDIO));
 }
 
 void* SdlAudioRenderer::getAudioBuffer(int*)

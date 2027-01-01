@@ -54,6 +54,61 @@ IAudioRenderer* Session::createAudioRenderer(const POPUS_MULTISTREAM_CONFIGURATI
     return nullptr;
 }
 
+// Called on the main thread
+void Session::initializeAudioSubsystem()
+{
+    SDL_assert(!m_AudioSubsystemInitialized);
+
+    // SDL subsystems must be initialized and quit on the main thread, so we
+    // do that on behalf of the audio renderer which lives on the audio thread.
+    if (SDL_InitSubSystem(SDL_INIT_AUDIO) != 0) {
+        SDL_LogError(SDL_LOG_CATEGORY_APPLICATION,
+                     "SDL_InitSubSystem(SDL_INIT_AUDIO) failed: %s",
+                     SDL_GetError());
+        return;
+    }
+
+    m_AudioSubsystemInitialized = true;
+}
+
+// Called on the audio thread
+void Session::requestAudioSubsystemReset()
+{
+    SDL_assert(m_AudioRenderer == nullptr);
+
+    // Reinitializing the audio subsystem allows SDL to pick up changes that
+    // opening a new audio device won't (such as the audio server restarting).
+    // We won't create a new audio renderer until the main thread finishes.
+    m_AudioSubsystemResetPending.store(true);
+
+    SDL_Event event = {};
+    event.type = SDL_USEREVENT;
+    event.user.code = SDL_CODE_AUDIO_SUBSYSTEM_RESET;
+    if (SDL_PushEvent(&event) <= 0) {
+        // Retry with the existing audio subsystem if we can't reach the main thread
+        m_AudioSubsystemResetPending.store(false);
+    }
+}
+
+// Called on the main thread
+void Session::resetAudioSubsystem()
+{
+    // Ignore stale requests. The audio thread only uses SDL audio again
+    // after we've cleared the pending flag below.
+    if (!m_AudioSubsystemResetPending.load()) {
+        return;
+    }
+
+    if (m_AudioSubsystemInitialized) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        m_AudioSubsystemInitialized = false;
+    }
+
+    initializeAudioSubsystem();
+
+    m_AudioSubsystemResetPending.store(false);
+}
+
 bool Session::initializeAudioRenderer()
 {
     int error;
@@ -122,14 +177,19 @@ bool Session::testAudio(int audioConfiguration)
     opusConfig.samplesPerFrame = 240;
     opusConfig.channelCount = CHANNEL_COUNT_FROM_AUDIO_CONFIGURATION(audioConfiguration);
 
-    IAudioRenderer* audioRenderer = createAudioRenderer(&opusConfig);
-    if (audioRenderer == nullptr) {
-        return false;
-    }
+    // We're on the main thread here, so we can manage the audio subsystem directly
+    initializeAudioSubsystem();
 
+    IAudioRenderer* audioRenderer = createAudioRenderer(&opusConfig);
+    bool audioTestPassed = audioRenderer != nullptr;
     delete audioRenderer;
 
-    return true;
+    if (m_AudioSubsystemInitialized) {
+        SDL_QuitSubSystem(SDL_INIT_AUDIO);
+        m_AudioSubsystemInitialized = false;
+    }
+
+    return audioTestPassed;
 }
 
 int Session::arInit(int /* audioConfiguration */,
@@ -137,7 +197,9 @@ int Session::arInit(int /* audioConfiguration */,
                     void* /* arContext */, int /* arFlags */)
 {
     SDL_memcpy(&s_ActiveSession->m_OriginalAudioConfig, opusConfig, sizeof(*opusConfig));
-    s_ActiveSession->initializeAudioRenderer();
+    if (!s_ActiveSession->initializeAudioRenderer()) {
+        s_ActiveSession->requestAudioSubsystemReset();
+    }
     return 0;
 }
 
@@ -234,6 +296,8 @@ void Session::arDecodeAndPlaySample(char* sampleData, int sampleLength)
 
             delete s_ActiveSession->m_AudioRenderer;
             s_ActiveSession->m_AudioRenderer = nullptr;
+
+            s_ActiveSession->requestAudioSubsystemReset();
         }
     }
 
@@ -241,7 +305,9 @@ void Session::arDecodeAndPlaySample(char* sampleData, int sampleLength)
     // to avoid thrashing if the audio device is unavailable. It is
     // safe to reinitialize here because we can't be torn down while
     // the audio decoder/playback thread is still alive.
-    if (s_ActiveSession->m_AudioRenderer == nullptr && (s_ActiveSession->m_AudioSampleCount % 200) == 0) {
+    if (s_ActiveSession->m_AudioRenderer == nullptr &&
+            !s_ActiveSession->m_AudioSubsystemResetPending.load() &&
+            (s_ActiveSession->m_AudioSampleCount % 200) == 0) {
         // Since we're doing this inline and audio initialization takes time, we need
         // to drop samples to account for the time we've spent blocking audio rendering
         // so we return to real-time playback and don't accumulate latency.
@@ -253,6 +319,9 @@ void Session::arDecodeAndPlaySample(char* sampleData, int sampleLength)
             SDL_LogInfo(SDL_LOG_CATEGORY_APPLICATION,
                         "Audio reinitialization took %d ms - starting drop window",
                         audioReinitStopTime - audioReinitStartTime);
+        }
+        else {
+            s_ActiveSession->requestAudioSubsystemReset();
         }
     }
 }
