@@ -625,7 +625,9 @@ Session::Session(QSharedPointer<NvComputer> computer, NvApp& app, StreamingPrefe
       m_OpusDecoder(nullptr),
       m_AudioRenderer(nullptr),
       m_AudioSampleCount(0),
-      m_DropAudioEndTime(0)
+      m_DropAudioEndTime(0),
+      m_AudioSubsystemInitialized(false),
+      m_AudioSubsystemResetPending(false)
 {
 }
 
@@ -1334,6 +1336,17 @@ public:
 private:
     virtual ~DeferredSessionCleanupTask() override
     {
+        // The audio renderer is gone now that LiStopConnection() has returned,
+        // so the audio subsystem can be quit. That must happen on the main thread.
+        // If the main thread is exiting, SDL_Quit() will take care of it instead.
+        if (m_Session->m_AudioSubsystemInitialized) {
+            if (QCoreApplication* app = QCoreApplication::instance()) {
+                QMetaObject::invokeMethod(app, []() {
+                    SDL_QuitSubSystem(SDL_INIT_AUDIO);
+                }, Qt::QueuedConnection);
+            }
+        }
+
         // Allow another session to start now that we're cleaned up
         Session::s_ActiveSession = nullptr;
         Session::s_ActiveSessionSemaphore.release();
@@ -1923,6 +1936,9 @@ void Session::start()
     // We're now active
     s_ActiveSession = this;
 
+    // Initialize the audio subsystem for the audio renderer
+    initializeAudioSubsystem();
+
     // Initialize the gamepad code with our preferences
     // NB: m_InputHandler must be initialize before starting the connection.
     m_InputHandler = new SdlInputHandler(*m_Preferences, m_StreamConfig.width, m_StreamConfig.height);
@@ -2253,6 +2269,9 @@ void Session::exec()
                 break;
             case SDL_CODE_TOUCH_TIMER:
                 m_InputHandler->handleTouchTimerExpired((uintptr_t)event.user.data1);
+                break;
+            case SDL_CODE_AUDIO_SUBSYSTEM_RESET:
+                resetAudioSubsystem();
                 break;
             default:
                 SDL_assert(false);
